@@ -169,6 +169,7 @@ async function initStorage() {
     const savedProducts = await loadKey('products', null);
     products = savedProducts || JSON.parse(JSON.stringify(DEFAULT_PRODUCTS));
     capital = await loadKey('capital', []);
+    trxLog = await loadKey('trx_deleted', []);
     qrisFiles = await loadKey('qris_files', []);
 
     if (idb) {
@@ -188,6 +189,7 @@ async function initStorage() {
     }
     transactions.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
     normalizeProducts();
+    primeLocalSig();
 }
 
 function normalizeProducts() {
@@ -230,6 +232,7 @@ function toast(msg) { notify(msg, { type: 'success', duration: 2800 }); }
 let products = JSON.parse(JSON.stringify(DEFAULT_PRODUCTS));
 let transactions = [];
 let capital = [];
+let trxLog = [];                 // jejak transaksi yang dihapus (untuk audit kebocoran)
 let qrisFiles = [];
 let activeQrisId = localStorage.getItem('insya_qris_active') || '';
 let cart = [];
@@ -393,6 +396,7 @@ function switchTab(tabId) {
     if (tabId === 'riwayat') { historyLimit = 100; renderHistory(); }
     if (tabId === 'produk') renderProductsTable();
     if (tabId === 'modal') renderCapital();
+    if (tabId === 'ekspor') initExportTab();
     if (tabId === 'pengaturan') { fillReceiptMode(); renderQrisManager(); renderWaSaved(); updateNotifPermStatus(); renderStorageInfo(); renderCloudStatus(); }
 }
 function switchPosMode(mode) {
@@ -1262,6 +1266,14 @@ function confirmDeleteTransaction() {
         });
         saveProducts();
     }
+    trxLog.push({
+        id: t.id, trxAt: t.timestamp, deletedAt: new Date().toISOString(),
+        by: (typeof auth !== 'undefined' && auth && auth.currentUser && auth.currentUser.email) || '-',
+        customer: t.customer || '', method: t.method, total: t.total,
+        items: t.items.map(i => `${i.name} ×${i.qty}`).join(', '),
+        restored: !!document.getElementById('del-restore-stock').checked
+    });
+    kvSet('trx_deleted', trxLog);
     transactions = transactions.filter(x => x.id !== t.id);
     removeTrx(t.id);
     closeDeleteTrxModal();
@@ -1438,7 +1450,7 @@ function handleProductSubmit(e) {
         if (document.getElementById('prod-log-purchase').checked && amount > 0 && !data.materialId) {
             capital.push({
                 id: 'c-' + Date.now(), date: dateKey(new Date()), type: 'keluar', category: 'Beli Stok Barang',
-                note: `Stok awal ${data.stock} ${data.unit} ${data.name}`, amount, auto: true, productId: item.id, createdAt: new Date().toISOString()
+                note: `Stok awal ${data.stock} ${data.unit} ${data.name}`, amount, auto: true, productId: item.id, wallet: 'laci', createdAt: new Date().toISOString()
             });
             saveCapital();
         }
@@ -1498,19 +1510,23 @@ function renderCapital() {
     tbody.innerHTML = sorted.length ? sorted.map(c => `
         <tr class="hover:bg-slate-50">
             <td class="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">${new Date(c.date + 'T00:00').toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
-            <td class="py-3 px-4"><span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${c.type === 'masuk' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${c.type === 'masuk' ? 'Modal Masuk' : 'Pengeluaran'}</span></td>
-            <td class="py-3 px-4 font-semibold">${esc(c.category)}${c.auto ? ' <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">dari Barang &amp; Stok</span>' : ''}</td>
+            <td class="py-3 px-4"><span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${c.type === 'masuk' ? 'bg-emerald-100 text-emerald-700' : c.type === 'transfer' ? 'bg-sky-100 text-sky-700' : 'bg-rose-100 text-rose-700'}">${c.type === 'masuk' ? 'Modal Masuk' : c.type === 'transfer' ? 'Pindah Dana' : 'Pengeluaran'}</span></td>
+            <td class="py-3 px-4 font-semibold">${esc(c.type === 'transfer' ? (WALLET_LABEL[c.from === 'rekening' ? 'rekening' : 'laci'] + ' → ' + WALLET_LABEL[c.to === 'laci' ? 'laci' : 'rekening']) : c.category)}${c.type !== 'transfer' ? ` <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">${esc(WALLET_LABEL[walletOf(c)])}${c.wallet ? '' : '*'}</span>` : ''}${c.auto ? ' <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">dari Barang &amp; Stok</span>' : ''}</td>
             <td class="py-3 px-4 text-xs text-slate-600">${esc(c.note) || '-'}</td>
-            <td class="py-3 px-4 text-right font-bold ${c.type === 'masuk' ? 'text-emerald-600' : 'text-rose-600'}">${c.type === 'masuk' ? '+' : '−'} ${rupiah(c.amount)}</td>
+            <td class="py-3 px-4 text-right font-bold ${c.type === 'masuk' ? 'text-emerald-600' : c.type === 'transfer' ? 'text-sky-700' : 'text-rose-600'}">${c.type === 'masuk' ? '+' : c.type === 'transfer' ? '⇄' : '−'} ${rupiah(c.amount)}</td>
             <td class="py-3 px-4 text-center"><button onclick="deleteCapital('${esc(c.id)}')" title="Hapus" class="p-1 text-rose-600 hover:bg-rose-50 rounded"><i class="fa-solid fa-trash-can"></i></button></td>
         </tr>`).join('')
         : `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada catatan modal. Klik "+ Catat Modal".</td></tr>`;
 }
 function fillCapitalCategories() {
     const type = document.getElementById('cap-type').value;
-    const list = type === 'masuk' ? CAPITAL_SOURCES : CAPITAL_USES;
-    document.getElementById('cap-cat-label').innerText = type === 'masuk' ? 'Asal Modal' : 'Dipakai Untuk';
+    const list = type === 'masuk' ? CAPITAL_SOURCES : type === 'keluar' ? CAPITAL_USES : ['Pindah Dana'];
+    document.getElementById('cap-cat-label').innerText = type === 'masuk' ? 'Asal Modal' : type === 'keluar' ? 'Dipakai Untuk' : 'Jenis';
     document.getElementById('cap-category').innerHTML = list.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    const tr = type === 'transfer';
+    document.getElementById('cap-wallet-wrap').classList.toggle('hidden', tr);
+    document.getElementById('cap-transfer-wrap').classList.toggle('hidden', !tr);
+    document.getElementById('cap-wallet-label').innerText = type === 'masuk' ? 'Uang masuk ke mana?' : 'Dibayar dari mana?';
 }
 
 function openCapitalModal() {
@@ -1525,15 +1541,24 @@ function handleCapitalSubmit(e) {
     e.preventDefault();
     const amount = Math.round(parseFloat(document.getElementById('cap-amount').value) || 0);
     if (amount <= 0) return alert('Nominal harus lebih dari 0.');
-    capital.push({
+    const type = document.getElementById('cap-type').value;
+    const entry = {
         id: 'c-' + Date.now(),
         date: document.getElementById('cap-date').value || dateKey(new Date()),
-        type: document.getElementById('cap-type').value,
+        type,
         category: document.getElementById('cap-category').value,
         note: document.getElementById('cap-note').value.trim(),
         amount,
         createdAt: new Date().toISOString()
-    });
+    };
+    if (type === 'transfer') {
+        entry.from = document.getElementById('cap-from').value;
+        entry.to = document.getElementById('cap-to').value;
+        if (entry.from === entry.to) return alert('Asal dan tujuan pindah dana tidak boleh sama.');
+    } else {
+        entry.wallet = document.getElementById('cap-wallet').value;
+    }
+    capital.push(entry);
     saveCapital();
     closeCapitalModal();
     renderCapital();
@@ -1701,7 +1726,7 @@ function handleRestockSubmit(e) {
         capital.push({
             id: 'c-' + Date.now(), date: dateKey(new Date()), type: 'keluar', category: 'Beli Stok Barang',
             note: `Beli ${r.n} ${r.p.buyQty > 1 ? (r.p.buyUnit || 'kemasan') : r.p.unit} ${r.p.name} @ ${rupiah(r.price)}`,
-            amount: r.total, auto: true, productId: r.p.id, createdAt: new Date().toISOString()
+            amount: r.total, auto: true, productId: r.p.id, wallet: document.getElementById('rs-wallet').value, createdAt: new Date().toISOString()
         });
         saveCapital();
     }
@@ -1715,17 +1740,31 @@ function handleRestockSubmit(e) {
    ---------------------------------------------------------
    Prinsip: data di perangkat (IndexedDB) tetap sumber utama.
    Cloud adalah cermin + penghubung antar perangkat.
-   Struktur:  print_insya/main/{products|transactions|capital|settings}/{id}
+   Struktur:  print_insya/main/{products|transactions|capital|deleted|settings}/{id}
    - 1 dokumen per item (batas Firestore 1 MB/dokumen tidak terlewati)
-   - Tidak pernah menimpa data lokal dengan cloud kosong
-   - Konflik produk/modal: yang _updatedAt-nya lebih baru menang
+
+   Aturan agar data LAMA tidak hidup lagi:
+   1. Setiap penghapusan meninggalkan "batu nisan" (koleksi `deleted`). Perangkat yang lama
+      offline ikut menghapus item itu dan TIDAK PERNAH mengirimnya kembali ke cloud.
+   2. Setiap perubahan diberi cap waktu (_updatedAt) di perangkat, walau cloud belum tersambung.
+      Yang cap waktunya lebih baru menang. Bila sama dan isinya beda, cloud yang menang.
+   3. Saat tersambung, perangkat membaca cloud dari SERVER dulu, baru menggabungkan (cloudMerge).
+      Tidak ada kiriman otomatis sebelum penggabungan awal selesai.
+   4. Katalog bawaan yang belum pernah diubah dibuang bila cloud sudah punya katalog.
    ========================================================= */
 const CLOUD_TRX_WINDOW_DAYS = 45;   // transaksi yang dipantau real-time (hemat kuota baca)
-const cloudCache = { products: new Map(), transactions: new Map(), capital: new Map() };
+const CLOUD_NAMES = ['products', 'transactions', 'capital'];
+const cloudDocs = { products: new Map(), transactions: new Map(), capital: new Map() };  // isi cloud terakhir yang diketahui: id -> data
+const cloudTombs = new Map();                                                             // "koleksi/id" -> waktu dihapus (ms)
+const localSig = { products: new Map(), capital: new Map() };                            // isi terakhir yang tersimpan lokal (deteksi perubahan)
 const cloudUnsubs = [];
+const cloudSeen = {};
 let cloudQueue = Promise.resolve();
 let cloudErrShown = false;
+let cloudReady = false;
+let cloudReconciling = false;
 const cloudState = { status: 'off', msg: 'Belum tersambung', last: null };
+const TOMB_KEY = 'insya_tombs_pending';
 
 function cloudCol(name) { return db.collection('print_insya').doc('main').collection(name); }
 function cid(id) { return String(id).replace(/\//g, '_'); }
@@ -1762,6 +1801,64 @@ function cloudEnqueue(fn, where) {
     return cloudQueue;
 }
 
+/* ---------- Batu nisan (catatan penghapusan) ---------- */
+function tombKey(name, id) { return name + '/' + cid(id); }
+function tombDocId(name, id) { return name + '__' + cid(id); }
+function loadPendingTombs() { try { const v = JSON.parse(localStorage.getItem(TOMB_KEY)); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+function savePendingTombs(list) { try { localStorage.setItem(TOMB_KEY, JSON.stringify(list)); } catch (e) { /* abaikan */ } }
+
+// Dipanggil setiap kali pengguna menghapus produk / modal / transaksi
+function cloudDeleteDoc(name, id) {
+    const at = Date.now();
+    cloudTombs.set(tombKey(name, id), at);
+    const pend = loadPendingTombs();
+    if (!pend.some(t => t.name === name && cid(t.id) === cid(id))) pend.push({ name, id: String(id), at });
+    savePendingTombs(pend);                 // tersimpan di perangkat: tetap terkirim walau saat menghapus sedang offline
+    if (localSig[name]) localSig[name].delete(cid(id));
+    cloudDocs[name].delete(cid(id));
+    if (db && cloudReady) cloudEnqueue(cloudFlushTombs, 'hapus ' + name);
+}
+function cloudDeleteTrx(id) { cloudDeleteDoc('transactions', id); }
+
+async function cloudFlushTombs() {
+    if (!db) return;
+    const pend = loadPendingTombs();
+    for (let i = 0; i < pend.length; i += 200) {
+        const chunk = pend.slice(i, i + 200);
+        const b = db.batch();
+        chunk.forEach(t => {
+            b.set(cloudCol('deleted').doc(tombDocId(t.name, t.id)), { name: t.name, id: t.id, at: t.at });
+            b.delete(cloudCol(t.name).doc(cid(t.id)));
+        });
+        await b.commit();
+        const left = loadPendingTombs().filter(x => !chunk.some(c => c.name === x.name && cid(c.id) === cid(x.id)));
+        savePendingTombs(left);
+    }
+}
+
+/* ---------- Cap waktu perubahan (tidak bergantung pada status cloud) ---------- */
+function primeLocalSig() {
+    [['products', products], ['capital', capital]].forEach(([n, list]) => {
+        localSig[n].clear();
+        list.forEach(o => { if (o && o.id !== undefined) localSig[n].set(cid(o.id), stable(clean(o))); });
+    });
+}
+function stampChanged(name, list) {
+    const sig = localSig[name];
+    list.forEach(o => {
+        if (!o || o.id === undefined) return;
+        const j = stable(clean(o));
+        if (sig.get(cid(o.id)) !== j) { o._updatedAt = Date.now(); sig.set(cid(o.id), j); }
+    });
+}
+// Produk bawaan aplikasi yang belum pernah diubah / dijual
+function isPristineDefault(p) {
+    const d = DEFAULT_PRODUCTS.find(x => x.id === p.id);
+    if (!d || p._updatedAt) return false;
+    return p.name === d.name && p.category === d.category && p.price === d.price && p.unit === d.unit &&
+        p.stock === d.stock && p.minStock === d.minStock && !p.buyPrice && !p.extraCost && !p.materialId;
+}
+
 /* ---------- Mulai ---------- */
 function initCloudDatabase() {
     if (!CLOUD_SYNC) { cloudSetStatus('off', 'Sinkron cloud dimatikan (CLOUD_SYNC = false)'); return; }
@@ -1772,9 +1869,10 @@ function initCloudDatabase() {
     cloudSetStatus('connecting', 'Menyambungkan ke Firestore...');
 
     const winStart = new Date(Date.now() - CLOUD_TRX_WINDOW_DAYS * 86400000).toISOString();
-    listenCloud('products', cloudCol('products'), () => products, applyRemoteProduct, removeRemoteProduct, afterRemoteProducts);
-    listenCloud('transactions', cloudCol('transactions').where('timestamp', '>=', winStart), () => transactions.filter(t => String(t.timestamp) >= winStart), applyRemoteTrx, removeRemoteTrx, afterRemoteTrx);
-    listenCloud('capital', cloudCol('capital'), () => capital, applyRemoteCapital, removeRemoteCapital, afterRemoteCapital);
+    listenTombs();
+    listenCloud('products', cloudCol('products'), applyRemoteProduct, removeRemoteProduct, afterRemoteProducts);
+    listenCloud('transactions', cloudCol('transactions').where('timestamp', '>=', winStart), applyRemoteTrx, removeRemoteTrx, afterRemoteTrx);
+    listenCloud('capital', cloudCol('capital'), applyRemoteCapital, removeRemoteCapital, afterRemoteCapital);
     cloudCol('settings').doc('wa_list').onSnapshot(doc => {
         if (!doc.exists || doc.metadata.hasPendingWrites) return;
         try {
@@ -1787,87 +1885,118 @@ function initCloudDatabase() {
     }, e => cloudError(e, 'wa_list'));
 }
 
-function listenCloud(name, query, getLocal, upsert, remove, after) {
-    let first = true;
+function listenTombs() {
+    const unsub = cloudCol('deleted').onSnapshot(snap => {
+        const changed = { products: false, transactions: false, capital: false };
+        snap.docChanges().forEach(ch => {
+            if (ch.type === 'removed') return;
+            const d = ch.doc.data();
+            if (!d || !d.name) return;
+            cloudTombs.set(tombKey(d.name, d.id), d.at || 1);
+            if (cloudReady && !ch.doc.metadata.hasPendingWrites) {
+                const rm = { products: removeRemoteProduct, transactions: removeRemoteTrx, capital: removeRemoteCapital }[d.name];
+                if (rm && rm(cid(d.id))) changed[d.name] = true;
+            }
+        });
+        if (changed.products) afterRemoteProducts();
+        if (changed.transactions) afterRemoteTrx();
+        if (changed.capital) afterRemoteCapital();
+        if (!snap.metadata.fromCache) { cloudSeen.deleted = true; cloudMaybeReconcile(); }
+    }, e => cloudError(e, 'listen deleted'));
+    cloudUnsubs.push(unsub);
+}
+
+function listenCloud(name, query, upsert, remove, after) {
     const unsub = query.onSnapshot(snap => {
         let changed = false;
         snap.docChanges().forEach(ch => {
             const id = ch.doc.id;
             if (ch.type === 'removed') {
-                cloudCache[name].delete(id);
-                if (!ch.doc.metadata.hasPendingWrites && remove(id)) changed = true;
+                cloudDocs[name].delete(id);
+                if (cloudReady && !ch.doc.metadata.hasPendingWrites && remove(id)) changed = true;
                 return;
             }
-            const data = ch.doc.data();
-            cloudCache[name].set(id, stable(data));
-            if (ch.doc.metadata.hasPendingWrites) return;      // gema dari tulisan kita sendiri
-            if (upsert(data)) changed = true;
+            cloudDocs[name].set(id, ch.doc.data());
+            if (!cloudReady) return;                               // sebelum penggabungan awal: hanya catat isi cloud
+            if (ch.doc.metadata.hasPendingWrites) return;          // gema dari tulisan kita sendiri
+            if (upsert(ch.doc.data())) changed = true;
         });
         if (changed) after();
-        if (first) {                                           // pertama kali: kirim data lokal yang belum ada / lebih baru
-            first = false;
-            cloudEnqueue(() => cloudPush(name, getLocal(), {}), 'push-awal ' + name);
+        if (!snap.metadata.fromCache) {
+            cloudSeen[name] = true;
+            cloudMaybeReconcile();
+            if (cloudReady) cloudSetStatus('ok', 'Tersambung & tersinkron');
         }
-        if (!snap.metadata.fromCache) cloudSetStatus('ok', 'Tersambung & tersinkron');
     }, e => cloudError(e, 'listen ' + name));
     cloudUnsubs.push(unsub);
 }
 
+// Penggabungan awal: baru berjalan setelah SEMUA koleksi (dan batu nisan) terbaca dari server
+function cloudMaybeReconcile() {
+    if (cloudReady || cloudReconciling) return;
+    if (!(cloudSeen.products && cloudSeen.transactions && cloudSeen.capital && cloudSeen.deleted)) return;
+    cloudReconciling = true;
+    cloudEnqueue(async () => {
+        try {
+            loadPendingTombs().forEach(t => cloudTombs.set(tombKey(t.name, t.id), t.at));
+            const sum = await cloudMerge({ products: cloudDocs.products, transactions: cloudDocs.transactions, capital: cloudDocs.capital }, { windowOnly: true });
+            cloudReady = true;
+            await cloudFlushTombs();
+            cloudSetStatus('ok', 'Tersambung & tersinkron');
+            if (sum.down || sum.del) notify(cloudSummaryText(sum), { type: 'info', title: 'Data Diperbarui dari Cloud', duration: 7000 });
+        } finally { cloudReconciling = false; }
+    }, 'sinkron awal');
+}
+
 /* ---------- Kirim ke cloud ---------- */
-// opts.prune = hapus dokumen cloud yang tidak ada di list; opts.force = tulis ulang semua
+// Tidak menimpa dokumen cloud yang lebih baru, dan tidak mengirim item yang sudah dihapus (batu nisan).
+// opts.force = tulis apa adanya (dipakai setelah penggabungan / "Timpa Cloud")
 async function cloudPush(name, list, opts = {}) {
-    if (!db) return;
+    if (!db) return 0;
     const col = cloudCol(name);
-    const ops = [], keep = new Set();
+    const ops = [];
     list.forEach(o => {
         if (!o || o.id === undefined) return;
-        const id = cid(o.id); keep.add(id);
-        const data = clean(o);
-        const j = stable(data);
-        if (opts.force || cloudCache[name].get(id) !== j) ops.push({ t: 'set', id, data, j });
+        const id = cid(o.id);
+        if (!opts.force) {
+            if (cloudTombs.has(tombKey(name, o.id))) return;
+            const r = cloudDocs[name].get(id);
+            if (r && stable(r) === stable(o)) return;
+            if (r && (o._updatedAt || 0) <= (r._updatedAt || 0)) return;
+        }
+        ops.push({ id, data: clean(o) });
     });
-    if (opts.prune) cloudCache[name].forEach((_, id) => { if (!keep.has(id)) ops.push({ t: 'del', id }); });
     for (let i = 0; i < ops.length; i += 400) {
         const chunk = ops.slice(i, i + 400);
         const b = db.batch();
-        chunk.forEach(op => op.t === 'set' ? b.set(col.doc(op.id), op.data) : b.delete(col.doc(op.id)));
+        chunk.forEach(op => b.set(col.doc(op.id), op.data));
         await b.commit();
-        chunk.forEach(op => op.t === 'set' ? cloudCache[name].set(op.id, op.j) : cloudCache[name].delete(op.id));
+        chunk.forEach(op => cloudDocs[name].set(op.id, op.data));
     }
-    if (ops.length) cloudSetStatus('ok', `Tersinkron (${ops.length} perubahan terkirim)`);
+    return ops.length;
 }
-// beri cap waktu pada item yang berubah supaya "yang terbaru menang"
-function stampChanged(name, list) {
-    if (!db) return;
-    list.forEach(o => {
-        const j = cloudCache[name].get(cid(o.id));
-        if (j === undefined || j !== stable(clean(o))) o._updatedAt = Date.now();
-    });
-}
-function cloudPushProducts() { if (db) cloudEnqueue(() => cloudPush('products', products), 'simpan produk'); }
-function cloudPushCapital() { if (db) cloudEnqueue(() => cloudPush('capital', capital), 'simpan modal'); }
-function cloudPushTrx(t) { if (db) cloudEnqueue(() => cloudPush('transactions', [t]), 'simpan transaksi'); }
-function cloudDeleteDoc(name, id) {
-    if (!db) return;
-    cloudEnqueue(async () => { await cloudCol(name).doc(cid(id)).delete(); cloudCache[name].delete(cid(id)); }, 'hapus ' + name);
-}
-function cloudDeleteTrx(id) { cloudDeleteDoc('transactions', id); }
+function cloudPushProducts() { if (db && cloudReady) cloudEnqueue(() => cloudPush('products', products), 'simpan produk'); }
+function cloudPushCapital() { if (db && cloudReady) cloudEnqueue(() => cloudPush('capital', capital), 'simpan modal'); }
+function cloudPushTrx(t) { if (db && cloudReady) cloudEnqueue(() => cloudPush('transactions', [t]), 'simpan transaksi'); }
 function cloudPushWa() {
-    if (!db) return;
+    if (!db || !cloudReady) return;
     cloudEnqueue(() => cloudCol('settings').doc('wa_list').set({ content: JSON.stringify(waList) }), 'simpan nomor WA');
 }
 
 /* ---------- Terima dari cloud (hanya ke penyimpanan lokal, TIDAK dikirim balik) ---------- */
 function applyRemoteProduct(d) {
+    if (cloudTombs.has(tombKey('products', d.id))) return false;
     const i = products.findIndex(p => p.id === d.id);
-    if (i < 0) { products.push(d); return true; }
-    if (stable(products[i]) === stable(d)) { products[i]._updatedAt = d._updatedAt; return false; }
-    if ((d._updatedAt || 0) > (products[i]._updatedAt || 0)) { products[i] = d; return true; }
+    const k = cid(d.id);
+    if (i < 0) { products.push(d); localSig.products.set(k, stable(d)); return true; }
+    if (stable(products[i]) === stable(d)) { if (d._updatedAt) products[i]._updatedAt = d._updatedAt; return false; }
+    if ((d._updatedAt || 0) >= (products[i]._updatedAt || 0)) { products[i] = d; localSig.products.set(k, stable(d)); return true; }
     return false;
 }
 function removeRemoteProduct(id) {
     const n = products.length;
     products = products.filter(p => cid(p.id) !== id);
+    localSig.products.delete(id);
     return products.length !== n;
 }
 function afterRemoteProducts() {
@@ -1876,6 +2005,7 @@ function afterRemoteProducts() {
     try { syncCartWithProducts(); renderProductsTable(); renderPosCatalog(); initPrintServicesSelect(); renderCart(); updateStockBadge(); } catch (e) { console.error(e); }
 }
 function applyRemoteTrx(d) {
+    if (cloudTombs.has(tombKey('transactions', d.id))) return false;
     if (transactions.some(t => t.id === d.id)) return false;      // transaksi tidak pernah diedit
     transactions.push(d);
     localSaveTrx(d);
@@ -1893,15 +2023,18 @@ function afterRemoteTrx() {
     try { renderHistory(); renderDailyReport(); renderAuditReport(); renderCapital(); } catch (e) { console.error(e); }
 }
 function applyRemoteCapital(d) {
+    if (cloudTombs.has(tombKey('capital', d.id))) return false;
     const i = capital.findIndex(c => c.id === d.id);
-    if (i < 0) { capital.push(d); return true; }
-    if (stable(capital[i]) === stable(d)) { capital[i]._updatedAt = d._updatedAt; return false; }
-    if ((d._updatedAt || 0) > (capital[i]._updatedAt || 0)) { capital[i] = d; return true; }
+    const k = cid(d.id);
+    if (i < 0) { capital.push(d); localSig.capital.set(k, stable(d)); return true; }
+    if (stable(capital[i]) === stable(d)) { if (d._updatedAt) capital[i]._updatedAt = d._updatedAt; return false; }
+    if ((d._updatedAt || 0) >= (capital[i]._updatedAt || 0)) { capital[i] = d; localSig.capital.set(k, stable(d)); return true; }
     return false;
 }
 function removeRemoteCapital(id) {
     const n = capital.length;
     capital = capital.filter(c => cid(c.id) !== id);
+    localSig.capital.delete(id);
     return capital.length !== n;
 }
 function afterRemoteCapital() {
@@ -1909,55 +2042,194 @@ function afterRemoteCapital() {
     try { renderCapital(); renderDailyReport(); renderAuditReport(); } catch (e) { console.error(e); }
 }
 
-/* ---------- Tombol manual di Pengaturan ---------- */
-async function cloudLoadAllIds() {            // isi cache dari seluruh isi cloud (dipakai sinkron penuh)
-    for (const name of ['products', 'transactions', 'capital']) {
-        const snap = await cloudCol(name).get();
-        cloudCache[name].clear();
-        snap.forEach(d => cloudCache[name].set(d.id, stable(d.data())));
+/* ---------- Penggabungan dua arah (dipakai saat tersambung & tombol "Sinkronkan Sekarang") ---------- */
+// remote = { products, transactions, capital } masing-masing Map(id -> data) dari cloud
+async function cloudMerge(remote, opts = {}) {
+    const sum = { down: 0, up: 0, del: 0 };
+    const tomb = (name, id) => cloudTombs.has(tombKey(name, id));
+    const winStart = opts.windowOnly ? new Date(Date.now() - CLOUD_TRX_WINDOW_DAYS * 86400000).toISOString() : '';
+
+    // A. Buang dari perangkat ini yang sudah dihapus di perangkat lain
+    const nP = products.length, nC = capital.length;
+    products = products.filter(p => !tomb('products', p.id));
+    capital = capital.filter(c => !tomb('capital', c.id));
+    sum.del += (nP - products.length) + (nC - capital.length);
+    const goneTrx = transactions.filter(t => tomb('transactions', t.id));
+    if (goneTrx.length) {
+        goneTrx.forEach(t => localRemoveTrx(t.id));
+        transactions = transactions.filter(t => !tomb('transactions', t.id));
+        sum.del += goneTrx.length;
     }
+
+    // B. Katalog bawaan yang belum pernah disentuh dibuang bila cloud sudah punya katalog
+    const cloudHasCatalog = remote.products.size > 0 || [...cloudTombs.keys()].some(k => k.startsWith('products/'));
+    if (cloudHasCatalog) products = products.filter(p => remote.products.has(cid(p.id)) || !isPristineDefault(p));
+
+    // C. Produk & modal: cap waktu lebih baru menang; yang hanya ada di satu sisi disalin ke sisi lain
+    const toPush = { products: [], capital: [] };
+    const mergeList = (name, list) => {
+        const rmap = remote[name], out = [], seen = new Set();
+        list.forEach(o => {
+            const id = cid(o.id);
+            seen.add(id);
+            const r = rmap.get(id);
+            if (!r) { if (!o._updatedAt) o._updatedAt = Date.now(); toPush[name].push(o); out.push(o); sum.up++; return; }
+            if (stable(r) === stable(o)) { if (r._updatedAt) o._updatedAt = r._updatedAt; out.push(o); return; }
+            if ((o._updatedAt || 0) > (r._updatedAt || 0)) { toPush[name].push(o); out.push(o); sum.up++; }
+            else { out.push(r); sum.down++; }
+        });
+        rmap.forEach((r, id) => { if (!seen.has(id) && !tomb(name, r.id)) { out.push(r); sum.down++; } });
+        return out;
+    };
+    products = mergeList('products', products);
+    capital = mergeList('capital', capital);
+
+    // D. Transaksi (tidak pernah diedit): salin yang belum ada di sisi lain
+    const have = new Set(transactions.map(t => cid(t.id)));
+    remote.transactions.forEach((r, id) => {
+        if (have.has(id) || tomb('transactions', r.id)) return;
+        transactions.push(r); localSaveTrx(r); sum.down++;
+    });
+    const trxPush = transactions.filter(t => !remote.transactions.has(cid(t.id)) && !tomb('transactions', t.id) && (!winStart || String(t.timestamp) >= winStart));
+    sum.up += trxPush.length;
+    transactions.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+
+    normalizeProducts();
+    await kvSet('products', products);
+    await kvSet('capital', capital);
+    primeLocalSig();
+    await cloudPush('products', toPush.products, { force: true });
+    await cloudPush('capital', toPush.capital, { force: true });
+    await cloudPush('transactions', trxPush, { force: true });
+
+    // E. Nomor WA: salin ke cloud bila cloud belum punya
+    try {
+        const wd = await cloudCol('settings').doc('wa_list').get();
+        if (!wd.exists && waList.length) await cloudCol('settings').doc('wa_list').set({ content: JSON.stringify(waList) });
+    } catch (e) { /* tidak fatal */ }
+
+    afterRemoteProducts(); afterRemoteTrx(); afterRemoteCapital();
+    return sum;
 }
-// Kirim SEMUA data perangkat ini ke cloud (data lokal dianggap paling benar)
+
+function cloudSummaryText(s) {
+    const parts = [];
+    if (s.down) parts.push(`${s.down} data baru/lebih baru diambil dari cloud`);
+    if (s.up) parts.push(`${s.up} data dikirim ke cloud`);
+    if (s.del) parts.push(`${s.del} data dihapus karena sudah dihapus di perangkat lain`);
+    return parts.length ? parts.join(', ') + '.' : 'Sudah sinkron, tidak ada perubahan.';
+}
+
+/* ---------- Tombol manual di Pengaturan ---------- */
+// Baca SELURUH isi cloud dari server (bukan dari cache)
+async function cloudFetchRemote() {
+    const [tomb, p, t, c] = await Promise.all(['deleted', 'products', 'transactions', 'capital'].map(n => cloudCol(n).get({ source: 'server' })));
+    cloudTombs.clear();
+    tomb.forEach(d => { const x = d.data(); if (x && x.name) cloudTombs.set(tombKey(x.name, x.id), x.at || 1); });
+    loadPendingTombs().forEach(x => cloudTombs.set(tombKey(x.name, x.id), x.at));
+    const toMap = snap => { const m = new Map(); snap.forEach(d => m.set(d.id, d.data())); return m; };
+    const remote = { products: toMap(p), transactions: toMap(t), capital: toMap(c) };
+    CLOUD_NAMES.forEach(n => { cloudDocs[n] = remote[n]; });
+    return remote;
+}
+
+// TOMBOL UTAMA: gabungkan data perangkat ini dengan cloud. Aman: tidak ada yang ditimpa begitu saja.
+async function cloudSyncNow() {
+    if (!db) { notify('Belum tersambung ke cloud. Login dengan Google dulu (bukan mode uji coba).', { type: 'warn' }); return; }
+    cloudSetStatus('connecting', 'Menyinkronkan data...');
+    let sum = null;
+    await cloudEnqueue(async () => {
+        const remote = await cloudFetchRemote();
+        sum = await cloudMerge(remote, {});
+        await cloudFlushTombs();
+        cloudReady = true;
+        cloudSetStatus('ok', 'Sinkron selesai: ' + cloudSummaryText(sum));
+    }, 'sinkronkan sekarang');
+    if (sum) { notify(cloudSummaryText(sum), { type: 'success', title: 'Sinkron Selesai', duration: 8000 }); renderStorageInfo(); }
+    else notify('Sinkron gagal: ' + cloudState.msg, { type: 'danger', title: 'Sinkron Gagal', duration: 10000 });
+}
+
+// Perangkat ini dianggap PALING BENAR: isi cloud ditimpa, data yang hanya ada di cloud dihapus (di semua perangkat)
 async function cloudUploadAll(opts = {}) {
     if (!db) { notify('Belum tersambung ke cloud. Login dengan Google dulu (bukan mode uji coba).', { type: 'warn' }); return; }
-    cloudSetStatus('connecting', 'Mengirim semua data ke cloud...');
+    if (!opts.noConfirm && !confirm('TIMPA isi cloud dengan data di perangkat ini?\n\nData yang hanya ada di cloud akan DIHAPUS dari semua perangkat.\nBila Anda hanya ingin menggabungkan data, batalkan lalu klik "Sinkronkan Sekarang".')) return;
+    cloudSetStatus('connecting', 'Menimpa cloud dengan data perangkat ini...');
+    let done = null;
     await cloudEnqueue(async () => {
-        await cloudLoadAllIds();
+        await cloudFlushTombs();
+        const remote = await cloudFetchRemote();
         const now = Date.now();
+        const local = { products: new Set(products.map(p => cid(p.id))), transactions: new Set(transactions.map(t => cid(t.id))), capital: new Set(capital.map(c => cid(c.id))) };
+
+        // data yang ada di perangkat ini = benar: cabut batu nisan lamanya
+        const revive = [];
+        CLOUD_NAMES.forEach(n => local[n].forEach(id => { if (cloudTombs.has(tombKey(n, id))) { revive.push(tombDocId(n, id)); cloudTombs.delete(tombKey(n, id)); } }));
+        for (let i = 0; i < revive.length; i += 400) {
+            const b = db.batch();
+            revive.slice(i, i + 400).forEach(d => b.delete(cloudCol('deleted').doc(d)));
+            await b.commit();
+        }
+        // data yang hanya ada di cloud = dihapus, lengkap dengan batu nisan
+        const pend = loadPendingTombs();
+        CLOUD_NAMES.forEach(n => remote[n].forEach((r, id) => {
+            if (!local[n].has(id)) { cloudTombs.set(tombKey(n, id), now); pend.push({ name: n, id: String(r.id !== undefined ? r.id : id), at: now }); }
+        }));
+        savePendingTombs(pend);
+
         products.forEach(p => { p._updatedAt = now; });
         capital.forEach(c => { c._updatedAt = now; });
         await kvSet('products', products);
         await kvSet('capital', capital);
-        await cloudPush('products', products, { force: true, prune: !!opts.prune });
-        await cloudPush('capital', capital, { force: true, prune: !!opts.prune });
-        await cloudPush('transactions', transactions, { force: true, prune: !!opts.prune });
+        primeLocalSig();
+        await cloudPush('products', products, { force: true });
+        await cloudPush('capital', capital, { force: true });
+        await cloudPush('transactions', transactions, { force: true });
+        await cloudFlushTombs();
         await cloudCol('settings').doc('wa_list').set({ content: JSON.stringify(waList) });
-        cloudSetStatus('ok', `Selesai: ${products.length} item, ${transactions.length} transaksi, ${capital.length} modal terkirim`);
-    }, 'kirim semua');
-    if (cloudState.status === 'ok') notify(cloudState.msg, { type: 'success', duration: 7000 });
+        cloudReady = true;
+        done = `${products.length} item, ${transactions.length} transaksi, ${capital.length} modal`;
+        cloudSetStatus('ok', 'Cloud ditimpa: ' + done);
+    }, 'timpa cloud');
+    if (done) notify('Cloud sekarang sama dengan perangkat ini: ' + done + '.', { type: 'success', duration: 7000 });
+    else notify('Gagal menimpa cloud: ' + cloudState.msg, { type: 'danger', duration: 10000 });
 }
+
+// Cloud dianggap PALING BENAR: data di perangkat ini diganti dengan isi cloud
 async function cloudDownloadAll() {
     if (!db) { notify('Belum tersambung ke cloud.', { type: 'warn' }); return; }
-    if (!confirm('Ambil semua data dari cloud dan GANTI data di perangkat ini?\n\nPastikan cloud sudah berisi data yang benar.')) return;
-    try {
-        cloudSetStatus('connecting', 'Mengunduh data dari cloud...');
-        const [p, t, c] = await Promise.all(['products', 'transactions', 'capital'].map(n => cloudCol(n).get()));
-        if (p.empty && t.empty && c.empty) { cloudSetStatus('ok', 'Cloud masih kosong, data lokal tidak diubah'); return notify('Cloud masih kosong. Data lokal TIDAK diubah.', { type: 'warn' }); }
-        products = p.docs.map(d => d.data());
-        transactions = t.docs.map(d => d.data()).sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
-        capital = c.docs.map(d => d.data());
+    if (!confirm('GANTI semua data di perangkat ini dengan isi cloud?\n\nData yang hanya ada di perangkat ini dan belum terkirim akan HILANG.\nBila ragu, batalkan lalu klik "Sinkronkan Sekarang".')) return;
+    cloudSetStatus('connecting', 'Mengunduh data dari cloud...');
+    let done = null;
+    await cloudEnqueue(async () => {
+        await cloudFlushTombs();
+        const remote = await cloudFetchRemote();
+        if (!remote.products.size && !remote.transactions.size && !remote.capital.size) {
+            cloudSetStatus('ok', 'Cloud masih kosong, data lokal tidak diubah');
+            done = 'kosong';
+            return;
+        }
+        const tomb = (n, d) => cloudTombs.has(tombKey(n, d.id));
+        products = [...remote.products.values()].filter(p => !tomb('products', p));
+        capital = [...remote.capital.values()].filter(c => !tomb('capital', c));
+        transactions = [...remote.transactions.values()].filter(t => !tomb('transactions', t))
+            .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
         normalizeProducts();
         await kvSet('products', products);
         await kvSet('capital', capital);
         if (idb) await idbReq('trx', 'readwrite', s => { s.clear(); transactions.forEach(x => s.put(x)); });
         else await kvSet('transactions', transactions);
-        await cloudLoadAllIds();
+        primeLocalSig();
+        cloudReady = true;
         afterRemoteProducts(); afterRemoteTrx(); afterRemoteCapital();
         renderStorageInfo();
-        cloudSetStatus('ok', `Dimuat dari cloud: ${products.length} item, ${transactions.length} transaksi`);
-        notify(cloudState.msg, { type: 'success', duration: 6000 });
-    } catch (e) { cloudError(e, 'ambil dari cloud'); }
+        done = `${products.length} item, ${transactions.length} transaksi, ${capital.length} modal`;
+        cloudSetStatus('ok', 'Dimuat dari cloud: ' + done);
+    }, 'ambil dari cloud');
+    if (done === 'kosong') notify('Cloud masih kosong. Data di perangkat ini TIDAK diubah.', { type: 'warn' });
+    else if (done) notify('Perangkat ini sekarang sama dengan cloud: ' + done + '.', { type: 'success', duration: 7000 });
+    else notify('Gagal mengambil dari cloud: ' + cloudState.msg, { type: 'danger', duration: 10000 });
 }
+
 // Tes tulis-baca 1 dokumen supaya penyebab gagal langsung kelihatan
 async function cloudSelfTest() {
     if (!db) return notify('Belum tersambung ke cloud (cek login Google / CLOUD_SYNC).', { type: 'warn' });
@@ -2036,7 +2308,7 @@ function checkBackupReminder() {
     }
 }
 function exportBackup() {
-    const data = { app: 'PRINT INSYA', version: 2, exportedAt: new Date().toISOString(), products, transactions, capital, qrisFiles, activeQrisId, waList };
+    const data = { app: 'PRINT INSYA', version: 2, exportedAt: new Date().toISOString(), products, transactions, capital, qrisFiles, activeQrisId, waList, trxLog };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -2060,6 +2332,8 @@ async function importBackup(e) {
     products = d.products;
     transactions = d.transactions.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
     capital = Array.isArray(d.capital) ? d.capital : [];
+    trxLog = Array.isArray(d.trxLog) ? d.trxLog : [];
+    await kvSet('trx_deleted', trxLog);
     qrisFiles = Array.isArray(d.qrisFiles) ? d.qrisFiles : [];
     activeQrisId = d.activeQrisId || '';
     waList = Array.isArray(d.waList) ? d.waList : [];
@@ -2073,7 +2347,7 @@ async function importBackup(e) {
     else await kvSet('transactions', transactions);
     saveQrisState();
     saveWaList();
-    if (db) await cloudUploadAll({ prune: true });   // cloud ikut diganti sesuai file cadangan
+    if (db) await cloudUploadAll({ prune: true, noConfirm: true });   // cloud ikut diganti sesuai file cadangan
     else notify('Data dipulihkan di perangkat ini, tetapi TIDAK terkirim ke cloud (belum login Google).', { type: 'warn', duration: 9000 });
     initPrintServicesSelect();
     renderPosCatalog();
@@ -2128,4 +2402,730 @@ function setReceiptMode(v) {
 function fillReceiptMode() {
     const el = document.getElementById('receipt-mode');
     if (el) el.value = receiptMode;
+}
+
+/* =========================================================
+   EKSPOR EXCEL: ARUS UANG, LACI, PENJUALAN, PRODUK, LABA RUGI
+   ---------------------------------------------------------
+   Prinsip: semua angka turunan di Excel berupa RUMUS yang menunjuk ke sheet sumbernya,
+   jadi setiap angka bisa ditelusuri dan dicek ulang. Tidak ada angka "dikarang".
+   Uang dibagi dua dompet: Laci (tunai) dan Rekening / QRIS.
+   ========================================================= */
+const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+const W_LACI = 'Laci (Tunai)', W_REK = 'Rekening / QRIS';
+const WALLET_LABEL = { laci: W_LACI, rekening: W_REK };
+const CAT_STOK = 'Beli Stok Barang', CAT_ALAT = 'Beli Mesin / Peralatan', CAT_PRIVE = 'Prive (Ambil Pribadi)';
+const CAT_JUAL_T = 'Penjualan Tunai', CAT_JUAL_Q = 'Penjualan QRIS';
+const CAT_PIN_IN = 'Pindah Dana (masuk)', CAT_PIN_OUT = 'Pindah Dana (keluar)';
+const OPEX_BASE = ['Sewa / Operasional', 'Listrik / Internet', 'Gaji / Upah', 'Lainnya'];
+const XL = { navy: 'FF0A1A45', gold: 'FFF5B400', soft: 'FFF1F5F9', green: 'FFD1FAE5', red: 'FFFEE2E2', amber: 'FFFEF3C7', white: 'FFFFFFFF', grey: 'FF64748B', blue: 'FF0000FF', ink: 'FF111827', yellow: 'FFFFFF00' };
+const XL_NUM = '#,##0;[Red]-#,##0;0';
+const XL_DATE = 'dd/mm/yyyy';
+const XL_DT = 'dd/mm/yyyy hh:mm';
+
+function walletOf(c) { return c.wallet === 'rekening' ? 'rekening' : 'laci'; }
+function exTime(iso) { const x = new Date(iso); return `${pad(x.getHours())}:${pad(x.getMinutes())}:${pad(x.getSeconds())}`; }
+function fmtDateID(k) { const [y, m, d] = k.split('-'); return `${d}/${m}/${y}`; }
+function xlUtcDate(dateStr, timeStr) {          // Excel menyimpan jam apa adanya: pakai komponen LOKAL supaya tidak bergeser zona waktu
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const [hh, mm, ss] = (timeStr || '00:00:00').split(':').map(Number);
+    return new Date(Date.UTC(y, m - 1, d, hh || 0, mm || 0, ss || 0));
+}
+function xlIsoToDate(iso) { return xlUtcDate(dateKey(iso), exTime(iso)); }
+
+// Semua pergerakan uang (penjualan + catatan modal) urut waktu
+function buildCashEvents() {
+    const ev = [];
+    let seq = 0;
+    transactions.forEach(t => {
+        const q = t.method === 'qris';
+        ev.push({
+            key: dateKey(t.timestamp) + 'T' + exTime(t.timestamp), seq: seq++, date: dateKey(t.timestamp), time: exTime(t.timestamp).slice(0, 5),
+            wallet: q ? 'rekening' : 'laci', group: 'Operasional', cat: q ? CAT_JUAL_Q : CAT_JUAL_T,
+            desc: 'Nota ' + t.id + (t.customer ? ' · ' + t.customer : ''), masuk: t.total, keluar: 0, assumed: false
+        });
+    });
+    capital.forEach(c => {
+        const time = c.createdAt ? exTime(c.createdAt) : '00:00:00';
+        const base = { key: c.date + 'T' + time, date: c.date, time: time.slice(0, 5), desc: c.note || '-' };
+        if (c.type === 'transfer') {
+            const from = c.from === 'rekening' ? 'rekening' : 'laci', to = c.to === 'laci' ? 'laci' : 'rekening';
+            ev.push({ ...base, seq: seq++, wallet: from, group: 'Pindah Dana', cat: CAT_PIN_OUT, desc: (c.note || '') + ` [ke ${WALLET_LABEL[to]}]`, masuk: 0, keluar: c.amount, assumed: false });
+            ev.push({ ...base, seq: seq++, wallet: to, group: 'Pindah Dana', cat: CAT_PIN_IN, desc: (c.note || '') + ` [dari ${WALLET_LABEL[from]}]`, masuk: c.amount, keluar: 0, assumed: false });
+        } else if (c.type === 'masuk') {
+            ev.push({ ...base, seq: seq++, wallet: walletOf(c), group: 'Pendanaan', cat: c.category, masuk: c.amount, keluar: 0, assumed: !c.wallet });
+        } else {
+            const grp = c.category === CAT_ALAT ? 'Investasi' : c.category === CAT_PRIVE ? 'Pendanaan' : 'Operasional';
+            ev.push({ ...base, seq: seq++, wallet: walletOf(c), group: grp, cat: c.category, masuk: 0, keluar: c.amount, assumed: !c.wallet });
+        }
+    });
+    ev.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : a.seq - b.seq);
+    return ev;
+}
+
+function exportBounds(fromStr, toStr) {
+    const dates = [...buildCashEvents().map(e => e.date), ...transactions.map(t => dateKey(t.timestamp))].sort();
+    const today = dateKey(new Date());
+    let from = fromStr || dates[0] || today;
+    let to = toStr || (dates.length && dates[dates.length - 1] > today ? dates[dates.length - 1] : today);
+    if (from > to) [from, to] = [to, from];
+    return { from, to };
+}
+
+// Semua angka yang dibutuhkan laporan (dipakai pratinjau di aplikasi dan file Excel)
+function financeData(from, to) {
+    const all = buildCashEvents();
+    const open = { laci: 0, rekening: 0 };
+    all.filter(e => e.date < from).forEach(e => { open[e.wallet] += e.masuk - e.keluar; });
+    const events = all.filter(e => e.date >= from && e.date <= to);
+
+    const trx = transactions.filter(t => { const k = dateKey(t.timestamp); return k >= from && k <= to; })
+        .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+    const sales = [], lines = [];
+    trx.forEach(t => {
+        const sub = t.items.reduce((s, i) => s + i.price * i.qty, 0);
+        const ratio = sub > 0 ? t.total / sub : 1;     // diskon dibagi rata ke tiap baris
+        let hpp = 0;
+        t.items.forEach(i => {
+            const cost = Number(i.cost) || 0;
+            hpp += cost * i.qty;
+            lines.push({ t, i, rev: i.price * i.qty * ratio, cost, noCost: !(cost > 0) });
+        });
+        sales.push({ t, sub, disc: Math.max(0, sub - t.total), hpp });
+    });
+
+    const byName = new Map();
+    lines.forEach(l => {
+        const o = byName.get(l.i.name) || { name: l.i.name, cat: l.i.category, unit: l.i.unit, qty: 0, rev: 0, cogs: 0 };
+        o.qty += l.i.qty; o.rev += l.rev; o.cogs += l.cost * l.i.qty;
+        byName.set(l.i.name, o);
+    });
+    const prods = [...byName.values()].sort((a, b) => b.rev - a.rev);
+
+    const opexCats = [...OPEX_BASE];
+    events.forEach(e => { if (e.group === 'Operasional' && e.keluar > 0 && e.cat !== CAT_STOK && !opexCats.includes(e.cat)) opexCats.push(e.cat); });
+    const fundIn = [...CAPITAL_SOURCES];
+    events.forEach(e => { if (e.group === 'Pendanaan' && e.masuk > 0 && !fundIn.includes(e.cat)) fundIn.push(e.cat); });
+
+    const sum = (pred, f) => events.filter(pred).reduce((s, e) => s + e[f], 0);
+    const closing = {
+        laci: open.laci + sum(e => e.wallet === 'laci', 'masuk') - sum(e => e.wallet === 'laci', 'keluar'),
+        rekening: open.rekening + sum(e => e.wallet === 'rekening', 'masuk') - sum(e => e.wallet === 'rekening', 'keluar')
+    };
+    const revenue = sales.reduce((s, x) => s + x.t.total, 0);
+    const cogs = sales.reduce((s, x) => s + x.hpp, 0);
+    const opexTotal = sum(e => e.group === 'Operasional' && e.keluar > 0 && e.cat !== CAT_STOK, 'keluar');
+    const deleted = trxLog.filter(l => { const k = dateKey(l.deletedAt); return k >= from && k <= to; });
+    const inventory = products.reduce((s, p) => getMaterial(p) ? s : s + Math.max(0, p.stock) * ownUnitCost(p), 0);
+    const stokAll = capital.filter(c => c.type === 'keluar' && c.category === CAT_STOK).reduce((s, c) => s + c.amount, 0);
+    const hppAll = transactions.reduce((s, t) => s + t.items.reduce((a, i) => a + (Number(i.cost) || 0) * i.qty, 0), 0);
+
+    return {
+        from, to, open, events, sales, lines, prods, opexCats, fundIn, sum, closing, deleted,
+        revenue, cogs, gross: revenue - cogs, opexTotal, net: revenue - cogs - opexTotal,
+        discount: sales.reduce((s, x) => s + x.disc, 0),
+        noCostLines: lines.filter(l => l.noCost).length,
+        assumedCount: events.filter(e => e.assumed).length,
+        inventory, stokAll, hppAll
+    };
+}
+
+/* ---------- Pustaka Excel (dimuat saat dibutuhkan) ---------- */
+async function loadExcelJS() {
+    if (window.ExcelJS) return window.ExcelJS;
+    await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = EXCELJS_URL;
+        s.onload = res;
+        s.onerror = () => rej(new Error('Pustaka Excel gagal dimuat. Periksa koneksi internet lalu coba lagi.'));
+        document.head.appendChild(s);
+    });
+    if (!window.ExcelJS) throw new Error('Pustaka Excel tidak tersedia.');
+    return window.ExcelJS;
+}
+
+/* ---------- Gaya sel ---------- */
+const XL_LINE = { style: 'thin', color: { argb: 'FFCBD5E1' } };
+const XL_BORDER = { top: XL_LINE, left: XL_LINE, bottom: XL_LINE, right: XL_LINE };
+function xlPut(ws, addr, value, o = {}) {
+    const c = ws.getCell(addr);
+    c.value = value;
+    c.font = { name: 'Arial', size: o.size || 10, bold: !!o.bold, italic: !!o.italic, color: { argb: o.color || XL.ink } };
+    if (o.fill) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: o.fill } };
+    if (o.fmt) c.numFmt = o.fmt;
+    c.alignment = { vertical: 'middle', horizontal: o.align, wrapText: !!o.wrap, indent: o.indent || 0 };
+    if (o.border !== false) c.border = XL_BORDER;
+    return c;
+}
+function xlF(ws, addr, formula, result, o = {}) { return xlPut(ws, addr, { formula, result }, { ...o, fmt: o.fmt || XL_NUM }); }
+function xlHead(ws, row, labels) {
+    labels.forEach((t, i) => xlPut(ws, ws.getRow(row).getCell(i + 1).address, t, { bold: true, color: XL.white, fill: XL.navy, align: 'center', wrap: true }));
+    ws.getRow(row).height = 30;
+}
+function xlSection(ws, row, text, cols) {
+    for (let i = 1; i <= cols; i++) xlPut(ws, ws.getRow(row).getCell(i).address, i === 1 ? text : null, { bold: true, color: XL.navy, fill: XL.gold });
+}
+function xlTotal(ws, row, cols) {
+    for (let i = 1; i <= cols; i++) { const c = ws.getRow(row).getCell(i); c.font = { ...(c.font || {}), name: 'Arial', size: 10, bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.soft } }; c.border = { ...XL_BORDER, top: { style: 'medium', color: { argb: XL.navy } } }; }
+}
+function xlSheetBase(ws, title, subtitle, widths) {
+    widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+    const last = ws.getRow(1).getCell(widths.length).address;
+    ws.mergeCells(`A1:${last}`);
+    xlPut(ws, 'A1', title, { bold: true, size: 15, color: XL.navy, border: false });
+    ws.mergeCells(`A2:${ws.getRow(2).getCell(widths.length).address}`);
+    xlPut(ws, 'A2', subtitle, { size: 9, color: XL.grey, italic: true, border: false });
+    ws.getRow(1).height = 26;
+}
+
+/* ---------- Susun file Excel ---------- */
+function buildWorkbook(ExcelJS, d) {
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'PRINT INSYA';
+    wb.created = new Date();
+    wb.calcProperties = { fullCalcOnLoad: true };
+
+    const names = ['Ringkasan', 'Arus Kas', 'Laci Harian', 'Buku Kas', 'Laba Rugi', 'Penjualan', 'Produk Terjual', 'Detail Item', 'Stok Persediaan', 'Transaksi Dihapus', 'Catatan'];
+    const tabs = { 'Ringkasan': XL.gold, 'Arus Kas': XL.navy, 'Laci Harian': XL.navy, 'Buku Kas': XL.navy };
+    const S = {};
+    names.forEach(n => {
+        S[n] = wb.addWorksheet(n, {
+            properties: { tabColor: { argb: tabs[n] || 'FF94A3B8' } },
+            views: [{ showGridLines: false }],
+            pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 }
+        });
+    });
+    const periode = `Periode ${fmtDateID(d.from)} s/d ${fmtDateID(d.to)}  ·  dibuat ${new Date().toLocaleString('id-ID')}`;
+    const q = n => `'${n}'!`;
+
+    /* ===== BUKU KAS ===== */
+    const bk = S['Buku Kas'];
+    const bkFirst = 5, bkEnd = 5 + d.events.length;
+    const BK = col => `${q('Buku Kas')}$${col}$${bkFirst}:$${col}$${bkEnd}`;
+    xlSheetBase(bk, 'Buku Kas: Semua Uang Masuk & Keluar', periode, [6, 12, 8, 18, 14, 26, 46, 16, 16, 17, 17, 30]);
+    xlHead(bk, 4, ['No', 'Tanggal', 'Jam', 'Dompet', 'Kelompok', 'Kategori', 'Keterangan', 'Masuk (Rp)', 'Keluar (Rp)', 'Saldo Laci (Rp)', 'Saldo Rekening / QRIS (Rp)', 'Catatan']);
+    xlPut(bk, 'A5', null, { fill: XL.soft });
+    xlPut(bk, 'B5', xlUtcDate(d.from), { fmt: XL_DATE, fill: XL.soft });
+    ['C5', 'D5', 'H5', 'I5', 'L5'].forEach(a => xlPut(bk, a, null, { fill: XL.soft }));
+    xlPut(bk, 'E5', 'Saldo Awal', { bold: true, fill: XL.soft });
+    xlPut(bk, 'F5', 'Saldo awal periode', { bold: true, fill: XL.soft });
+    xlPut(bk, 'G5', 'Akumulasi seluruh catatan SEBELUM tanggal mulai (angka dari aplikasi)', { fill: XL.soft, wrap: true });
+    xlPut(bk, 'J5', d.open.laci, { fmt: XL_NUM, bold: true, color: XL.blue, fill: XL.soft });
+    xlPut(bk, 'K5', d.open.rekening, { fmt: XL_NUM, bold: true, color: XL.blue, fill: XL.soft });
+    let rl = d.open.laci, rr = d.open.rekening;
+    d.events.forEach((e, i) => {
+        const r = bkFirst + 1 + i;
+        if (e.wallet === 'laci') rl += e.masuk - e.keluar; else rr += e.masuk - e.keluar;
+        xlPut(bk, `A${r}`, i + 1, { align: 'center' });
+        xlPut(bk, `B${r}`, xlUtcDate(e.date), { fmt: XL_DATE, align: 'center' });
+        xlPut(bk, `C${r}`, e.time, { align: 'center' });
+        xlPut(bk, `D${r}`, WALLET_LABEL[e.wallet]);
+        xlPut(bk, `E${r}`, e.group);
+        xlPut(bk, `F${r}`, e.cat);
+        xlPut(bk, `G${r}`, e.desc);
+        xlPut(bk, `H${r}`, e.masuk || null, { fmt: XL_NUM });
+        xlPut(bk, `I${r}`, e.keluar || null, { fmt: XL_NUM });
+        xlF(bk, `J${r}`, `J${r - 1}+IF(D${r}="${W_LACI}",N(H${r})-N(I${r}),0)`, rl);
+        xlF(bk, `K${r}`, `K${r - 1}+IF(D${r}="${W_REK}",N(H${r})-N(I${r}),0)`, rr);
+        xlPut(bk, `L${r}`, e.assumed ? 'anggapan: entri lama tanpa dompet, dianggap Laci' : null, { italic: true, color: XL.grey });
+    });
+    const bkT = bkEnd + 1;
+    xlPut(bk, `A${bkT}`, 'TOTAL PERIODE');
+    ['B', 'C', 'D', 'E', 'F', 'G', 'L'].forEach(c => xlPut(bk, `${c}${bkT}`, null));
+    const totMasuk = d.sum(() => true, 'masuk'), totKeluar = d.sum(() => true, 'keluar');
+    xlF(bk, `H${bkT}`, `SUM(H${bkFirst}:H${bkEnd})`, totMasuk);
+    xlF(bk, `I${bkT}`, `SUM(I${bkFirst}:I${bkEnd})`, totKeluar);
+    xlF(bk, `J${bkT}`, `J${bkEnd}`, d.closing.laci);
+    xlF(bk, `K${bkT}`, `K${bkEnd}`, d.closing.rekening);
+    xlTotal(bk, bkT, 12);
+    bk.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+    bk.autoFilter = `A4:L${bkEnd}`;
+
+    /* ===== PENJUALAN (per nota) ===== */
+    const pj = S['Penjualan'];
+    const pjEnd = 4 + Math.max(d.sales.length, 1), pjT = pjEnd + 1;
+    xlSheetBase(pj, 'Penjualan Per Nota', periode, [6, 12, 8, 24, 22, 10, 15, 13, 15, 15, 14, 15, 15]);
+    xlHead(pj, 4, ['No', 'Tanggal', 'Jam', 'ID Nota', 'Pelanggan', 'Metode', 'Subtotal (Rp)', 'Diskon (Rp)', 'Total (Rp)', 'Dibayar (Rp)', 'Kembalian (Rp)', 'HPP (Rp)', 'Laba Kotor (Rp)']);
+    if (!d.sales.length) { for (let c = 1; c <= 13; c++) xlPut(pj, pj.getRow(5).getCell(c).address, null); xlPut(pj, 'D5', '(tidak ada penjualan pada periode ini)', { italic: true, color: XL.grey }); }
+    d.sales.forEach((s, i) => {
+        const r = 5 + i, t = s.t, qris = t.method === 'qris';
+        xlPut(pj, `A${r}`, i + 1, { align: 'center' });
+        xlPut(pj, `B${r}`, xlUtcDate(dateKey(t.timestamp)), { fmt: XL_DATE, align: 'center' });
+        xlPut(pj, `C${r}`, exTime(t.timestamp).slice(0, 5), { align: 'center' });
+        xlPut(pj, `D${r}`, t.id);
+        xlPut(pj, `E${r}`, t.customer || '-');
+        xlPut(pj, `F${r}`, qris ? 'QRIS' : 'Tunai', { align: 'center' });
+        xlPut(pj, `G${r}`, s.sub, { fmt: XL_NUM });
+        xlPut(pj, `H${r}`, s.disc, { fmt: XL_NUM });
+        xlF(pj, `I${r}`, `G${r}-H${r}`, s.sub - s.disc);
+        xlPut(pj, `J${r}`, qris ? t.total : (t.paid != null ? t.paid : t.total), { fmt: XL_NUM });
+        xlPut(pj, `K${r}`, qris ? 0 : (t.change || 0), { fmt: XL_NUM });
+        xlPut(pj, `L${r}`, s.hpp, { fmt: XL_NUM });
+        xlF(pj, `M${r}`, `I${r}-L${r}`, s.sub - s.disc - s.hpp);
+    });
+    xlPut(pj, `A${pjT}`, 'TOTAL');
+    for (let c = 2; c <= 6; c++) xlPut(pj, pj.getRow(pjT).getCell(c).address, null);
+    const sumS = f => d.sales.reduce((a, s) => a + f(s), 0);
+    const pjSums = { G: sumS(s => s.sub), H: sumS(s => s.disc), I: d.revenue, J: sumS(s => s.t.method === 'qris' ? s.t.total : (s.t.paid != null ? s.t.paid : s.t.total)), K: sumS(s => s.t.method === 'qris' ? 0 : (s.t.change || 0)), L: d.cogs, M: d.revenue - d.cogs };
+    Object.keys(pjSums).forEach(c => xlF(pj, `${c}${pjT}`, `SUM(${c}5:${c}${pjEnd})`, pjSums[c]));
+    xlTotal(pj, pjT, 13);
+    pj.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+    pj.autoFilter = `A4:M${pjEnd}`;
+
+    /* ===== DETAIL ITEM ===== */
+    const di = S['Detail Item'];
+    const diEnd = 4 + Math.max(d.lines.length, 1), diT = diEnd + 1;
+    const DI = col => `${q('Detail Item')}$${col}$5:$${col}$${diEnd}`;
+    xlSheetBase(di, 'Detail Item Terjual (Per Baris Nota)', periode + '  ·  Pendapatan sudah memperhitungkan diskon nota', [12, 24, 34, 26, 9, 10, 14, 16, 14, 14, 14, 30]);
+    xlHead(di, 4, ['Tanggal', 'ID Nota', 'Produk / Layanan', 'Kategori', 'Qty', 'Satuan', 'Harga Satuan (Rp)', 'Pendapatan (Rp)', 'HPP / Satuan (Rp)', 'Total HPP (Rp)', 'Laba (Rp)', 'Catatan']);
+    if (!d.lines.length) { for (let c = 1; c <= 12; c++) xlPut(di, di.getRow(5).getCell(c).address, null); }
+    d.lines.forEach((l, i) => {
+        const r = 5 + i;
+        xlPut(di, `A${r}`, xlUtcDate(dateKey(l.t.timestamp)), { fmt: XL_DATE, align: 'center' });
+        xlPut(di, `B${r}`, l.t.id);
+        xlPut(di, `C${r}`, l.i.name);
+        xlPut(di, `D${r}`, l.i.category || '-');
+        xlPut(di, `E${r}`, l.i.qty, { align: 'center' });
+        xlPut(di, `F${r}`, l.i.unit || '', { align: 'center' });
+        xlPut(di, `G${r}`, l.i.price, { fmt: XL_NUM });
+        xlPut(di, `H${r}`, l.rev, { fmt: XL_NUM });
+        xlPut(di, `I${r}`, l.cost, { fmt: XL_NUM, color: XL.blue });
+        xlF(di, `J${r}`, `E${r}*I${r}`, l.cost * l.i.qty);
+        xlF(di, `K${r}`, `H${r}-J${r}`, l.rev - l.cost * l.i.qty);
+        xlPut(di, `L${r}`, l.noCost ? 'HPP kosong (dihitung Rp 0)' : null, { italic: true, color: 'FFB45309' });
+    });
+    xlPut(di, `A${diT}`, 'TOTAL');
+    for (let c = 2; c <= 12; c++) xlPut(di, di.getRow(diT).getCell(c).address, null);
+    const diSum = { H: d.revenue, J: d.cogs, K: d.revenue - d.cogs };
+    Object.keys(diSum).forEach(c => xlF(di, `${c}${diT}`, `SUM(${c}5:${c}${diEnd})`, diSum[c]));
+    xlTotal(di, diT, 12);
+    di.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+    di.autoFilter = `A4:L${diEnd}`;
+
+    /* ===== LABA RUGI ===== */
+    const lr = S['Laba Rugi'];
+    xlSheetBase(lr, 'Laporan Laba Rugi', periode, [52, 22, 70]);
+    xlHead(lr, 4, ['Uraian', 'Jumlah (Rp)', 'Catatan']);
+    const lrRow = (r, label, f, res, o = {}) => {
+        xlPut(lr, `A${r}`, label, { bold: !!o.bold, indent: o.indent, fill: o.fill });
+        xlF(lr, `B${r}`, f, res, { bold: !!o.bold, fill: o.fill, fmt: o.fmt });
+        xlPut(lr, `C${r}`, o.note || null, { italic: true, color: XL.grey, wrap: true, fill: o.fill });
+    };
+    lrRow(5, 'Pendapatan Penjualan', `${q('Penjualan')}I${pjT}`, d.revenue, { bold: true, note: 'Total penjualan setelah diskon (sheet Penjualan).' });
+    lrRow(6, 'Diskon yang diberikan (info, sudah dikurangkan di atas)', `${q('Penjualan')}H${pjT}`, d.discount, { indent: 1, note: 'Diskon besar atau sering perlu dicek wajar atau tidaknya.' });
+    lrRow(7, '(−) HPP / Modal Barang Terjual', `${q('Penjualan')}L${pjT}`, d.cogs, { note: 'Harga beli barang yang terjual. Dibekukan saat transaksi (sheet Detail Item).' });
+    lrRow(8, 'LABA KOTOR', 'B5-B7', d.gross, { bold: true, fill: XL.soft });
+    lrRow(9, 'Margin laba kotor', 'IF(B5=0,0,B8/B5)', d.revenue ? d.gross / d.revenue : 0, { fmt: '0.0%', indent: 1 });
+    xlSection(lr, 10, 'BIAYA OPERASIONAL (diambil dari Buku Kas)', 3);
+    const opexFirst = 11;
+    d.opexCats.forEach((c, i) => {
+        const r = opexFirst + i;
+        const res = d.sum(e => e.group === 'Operasional' && e.cat === c, 'keluar');
+        xlPut(lr, `A${r}`, c, { indent: 1 });
+        xlF(lr, `B${r}`, `SUMIFS(${BK('I')},${BK('E')},"Operasional",${BK('F')},$A${r})`, res);
+        xlPut(lr, `C${r}`, null);
+    });
+    const opexLast = opexFirst + d.opexCats.length - 1, opexT = opexLast + 1, netR = opexT + 1, stR = netR + 1;
+    lrRow(opexT, 'Total Biaya Operasional', `SUM(B${opexFirst}:B${opexLast})`, d.opexTotal, { bold: true, fill: XL.soft, note: 'Pembelian stok, peralatan, dan prive BUKAN biaya (lihat catatan di bawah).' });
+    lrRow(netR, 'LABA / (RUGI) BERSIH', `B8-B${opexT}`, d.net, { bold: true, fill: XL.amber, size: 12 });
+    xlPut(lr, `A${stR}`, 'Status', { bold: true });
+    xlPut(lr, `B${stR}`, { formula: `IF(B${netR}>0,"LABA",IF(B${netR}<0,"RUGI","IMPAS"))`, result: d.net > 0 ? 'LABA' : d.net < 0 ? 'RUGI' : 'IMPAS' }, { bold: true, align: 'center' });
+    xlPut(lr, `C${stR}`, null);
+    lr.addConditionalFormatting({ ref: `B${stR}`, rules: [
+        { type: 'containsText', operator: 'containsText', text: 'RUGI', priority: 1, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.red } }, font: { color: { argb: 'FFB91C1C' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'LABA', priority: 2, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.green } }, font: { color: { argb: 'FF047857' }, bold: true } } }] });
+    lr.mergeCells(`A${stR + 2}:C${stR + 2}`);
+    xlPut(lr, `A${stR + 2}`, 'Catatan: pembelian stok tidak langsung menjadi biaya. Uangnya berubah menjadi persediaan dan baru menjadi biaya (HPP) saat barang terjual. Pembelian mesin/peralatan dan prive (uang diambil pemilik) tidak mengurangi laba. Penjualan dicatat saat nota dibuat, termasuk QRIS.', { wrap: true, italic: true, color: XL.grey, border: false });
+    lr.getRow(stR + 2).height = 44;
+    const LR = { rev: 5, hpp: 7, gross: 8, opexT, net: netR, status: stR };
+
+    /* ===== ARUS KAS ===== */
+    const ak = S['Arus Kas'];
+    xlSheetBase(ak, 'Laporan Arus Kas (Uang Masuk & Keluar)', periode, [58, 20, 22, 20]);
+    xlHead(ak, 4, ['Uraian', W_LACI, W_REK, 'Total (Rp)']);
+    let r = 5;
+    const wl = 'laci', wr = 'rekening';
+    const net2 = (w, cat, grp) => d.sum(e => e.wallet === w && e.cat === cat && e.group === grp, 'masuk') - d.sum(e => e.wallet === w && e.cat === cat && e.group === grp, 'keluar');
+    xlPut(ak, `A${r}`, 'Saldo awal periode', { bold: true, fill: XL.soft });
+    xlF(ak, `B${r}`, `${q('Buku Kas')}J${bkFirst}`, d.open.laci, { bold: true, fill: XL.soft });
+    xlF(ak, `C${r}`, `${q('Buku Kas')}K${bkFirst}`, d.open.rekening, { bold: true, fill: XL.soft });
+    xlF(ak, `D${r}`, `B${r}+C${r}`, d.open.laci + d.open.rekening, { bold: true, fill: XL.soft });
+    const awalR = r++;
+    const subtotals = [];
+    const block = (title, grp, cats) => {
+        xlSection(ak, r, title, 4); r++;
+        const first = r;
+        cats.forEach(cat => {
+            const bL = net2(wl, cat, grp), bR = net2(wr, cat, grp);
+            xlPut(ak, `A${r}`, cat, { indent: 1 });
+            xlF(ak, `B${r}`, `SUMIFS(${BK('H')},${BK('D')},"${W_LACI}",${BK('E')},"${grp}",${BK('F')},$A${r})-SUMIFS(${BK('I')},${BK('D')},"${W_LACI}",${BK('E')},"${grp}",${BK('F')},$A${r})`, bL);
+            xlF(ak, `C${r}`, `SUMIFS(${BK('H')},${BK('D')},"${W_REK}",${BK('E')},"${grp}",${BK('F')},$A${r})-SUMIFS(${BK('I')},${BK('D')},"${W_REK}",${BK('E')},"${grp}",${BK('F')},$A${r})`, bR);
+            xlF(ak, `D${r}`, `B${r}+C${r}`, bL + bR);
+            r++;
+        });
+        const last = r - 1;
+        const tL = cats.reduce((s, c) => s + net2(wl, c, grp), 0), tR = cats.reduce((s, c) => s + net2(wr, c, grp), 0);
+        xlPut(ak, `A${r}`, 'Subtotal ' + title.toLowerCase().replace('arus kas dari ', ''), { bold: true, fill: XL.soft });
+        xlF(ak, `B${r}`, `SUM(B${first}:B${last})`, tL, { bold: true, fill: XL.soft });
+        xlF(ak, `C${r}`, `SUM(C${first}:C${last})`, tR, { bold: true, fill: XL.soft });
+        xlF(ak, `D${r}`, `B${r}+C${r}`, tL + tR, { bold: true, fill: XL.soft });
+        subtotals.push({ row: r, l: tL, r: tR });
+        r++;
+    };
+    block('ARUS KAS DARI OPERASIONAL (jual, beli stok, biaya)', 'Operasional', [CAT_JUAL_T, CAT_JUAL_Q, CAT_STOK, ...d.opexCats]);
+    block('ARUS KAS DARI INVESTASI (mesin / peralatan)', 'Investasi', [CAT_ALAT]);
+    block('ARUS KAS DARI PENDANAAN (modal masuk & prive)', 'Pendanaan', [...d.fundIn, CAT_PRIVE]);
+    block('PINDAH DANA ANTAR DOMPET (setor / tarik tunai)', 'Pindah Dana', [CAT_PIN_IN, CAT_PIN_OUT]);
+    const sumL = subtotals.reduce((s, x) => s + x.l, 0), sumR = subtotals.reduce((s, x) => s + x.r, 0);
+    const naikR = r;
+    xlPut(ak, `A${r}`, 'KENAIKAN / (PENURUNAN) KAS', { bold: true, fill: XL.amber });
+    xlF(ak, `B${r}`, subtotals.map(x => `B${x.row}`).join('+'), sumL, { bold: true, fill: XL.amber });
+    xlF(ak, `C${r}`, subtotals.map(x => `C${x.row}`).join('+'), sumR, { bold: true, fill: XL.amber });
+    xlF(ak, `D${r}`, `B${r}+C${r}`, sumL + sumR, { bold: true, fill: XL.amber });
+    r++;
+    const akhirR = r;
+    xlPut(ak, `A${r}`, 'SALDO AKHIR PERIODE (seharusnya ada)', { bold: true, fill: XL.green, size: 11 });
+    xlF(ak, `B${r}`, `B${awalR}+B${naikR}`, d.closing.laci, { bold: true, fill: XL.green, size: 11 });
+    xlF(ak, `C${r}`, `C${awalR}+C${naikR}`, d.closing.rekening, { bold: true, fill: XL.green, size: 11 });
+    xlF(ak, `D${r}`, `B${r}+C${r}`, d.closing.laci + d.closing.rekening, { bold: true, fill: XL.green, size: 11 });
+    r++;
+    const cekR = r;
+    xlPut(ak, `A${r}`, 'Pemeriksaan: saldo akhir sama dengan Buku Kas?', { italic: true });
+    xlF(ak, `B${r}`, `B${akhirR}-${q('Buku Kas')}J${bkEnd}`, 0, { italic: true });
+    xlF(ak, `C${r}`, `C${akhirR}-${q('Buku Kas')}K${bkEnd}`, 0, { italic: true });
+    xlPut(ak, `D${r}`, { formula: `IF(AND(ABS(B${r})<0.5,ABS(C${r})<0.5),"COCOK","SELISIH")`, result: 'COCOK' }, { bold: true, align: 'center' });
+    r += 2;
+
+    xlSection(ak, r, 'KENAPA LABA TIDAK SAMA DENGAN UANG DI TANGAN? (rekonsiliasi)', 4); r++;
+    const recFirst = r;
+    const stokOut = d.sum(e => e.cat === CAT_STOK, 'keluar'), alatOut = d.sum(e => e.cat === CAT_ALAT, 'keluar');
+    const modalIn = d.sum(e => e.group === 'Pendanaan', 'masuk'), priveOut = d.sum(e => e.cat === CAT_PRIVE, 'keluar');
+    const recRows = [
+        ['Laba / (rugi) bersih periode', `${q('Laba Rugi')}B${LR.net}`, d.net],
+        ['(−) Uang dipakai beli stok yang BELUM terjual (kenaikan persediaan)', `-(SUMIFS(${BK('I')},${BK('F')},"${CAT_STOK}")-${q('Laba Rugi')}B${LR.hpp})`, -(stokOut - d.cogs)],
+        ['(−) Pembelian mesin / peralatan', `-SUMIFS(${BK('I')},${BK('F')},"${CAT_ALAT}")`, -alatOut],
+        ['(+) Modal masuk (uang dari pemilik / pinjaman)', `SUMIFS(${BK('H')},${BK('E')},"Pendanaan")`, modalIn],
+        ['(−) Prive (uang diambil pemilik)', `-SUMIFS(${BK('I')},${BK('F')},"${CAT_PRIVE}")`, -priveOut]
+    ];
+    recRows.forEach(([lab, f, res]) => {
+        xlPut(ak, `A${r}`, lab, { indent: 1 }); xlPut(ak, `B${r}`, null); xlPut(ak, `C${r}`, null);
+        xlF(ak, `D${r}`, f, res); r++;
+    });
+    const recSum = recRows.reduce((s, x) => s + x[2], 0);
+    const recT = r;
+    xlPut(ak, `A${r}`, '= Kenaikan kas menurut rekonsiliasi', { bold: true, fill: XL.soft }); xlPut(ak, `B${r}`, null, { fill: XL.soft }); xlPut(ak, `C${r}`, null, { fill: XL.soft });
+    xlF(ak, `D${r}`, `SUM(D${recFirst}:D${r - 1})`, recSum, { bold: true, fill: XL.soft });
+    r++;
+    xlPut(ak, `A${r}`, 'Selisih dengan Kenaikan Kas di atas (harus 0)', { italic: true }); xlPut(ak, `B${r}`, null); xlPut(ak, `C${r}`, null);
+    xlF(ak, `D${r}`, `D${recT}-D${naikR}`, recSum - (sumL + sumR), { italic: true });
+    const recChk = r;
+    r++;
+    xlPut(ak, `A${r}`, 'Status rekonsiliasi', { italic: true }); xlPut(ak, `B${r}`, null); xlPut(ak, `C${r}`, null);
+    xlPut(ak, `D${r}`, { formula: `IF(ABS(D${recChk})<0.5,"COCOK","SELISIH")`, result: Math.abs(recSum - (sumL + sumR)) < 0.5 ? 'COCOK' : 'SELISIH' }, { bold: true, align: 'center' });
+    const recStatusRow = r;
+    [cekR, recStatusRow].forEach(rr0 => ak.addConditionalFormatting({ ref: `D${rr0}`, rules: [
+        { type: 'containsText', operator: 'containsText', text: 'SELISIH', priority: 1, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.red } }, font: { color: { argb: 'FFB91C1C' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'COCOK', priority: 2, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.green } }, font: { color: { argb: 'FF047857' }, bold: true } } }] }));
+    ak.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+    const AK = { akhir: akhirR, cek: cekR, recChk, recStatus: recStatusRow, naik: naikR };
+
+    /* ===== LACI HARIAN ===== */
+    const lc = S['Laci Harian'];
+    const days = [...new Set(d.events.map(e => e.date))].sort();
+    const lcFirst = 5, lcEnd = 4 + Math.max(days.length, 1);
+    xlSheetBase(lc, 'Uang di Laci: Seharusnya vs Kenyataan', periode, [13, 17, 17, 17, 17, 19, 19, 19, 15, 18, 34]);
+    lc.mergeCells('A3:K3');
+    xlPut(lc, 'A3', 'CARA PAKAI: saat tutup toko, hitung uang tunai di laci lalu isi kolom KUNING "Uang Fisik". Selisih dan status terhitung otomatis. Contoh: seharusnya 350.000, fisik 345.000, maka selisih −5.000 (KURANG).', { wrap: true, fill: XL.amber, color: XL.ink, border: false });
+    lc.getRow(3).height = 32;
+    xlHead(lc, 4, ['Tanggal', 'Saldo Awal Laci (Rp)', 'Penjualan Tunai (Rp)', 'Modal / Dana Masuk (Rp)', 'Pengeluaran: stok, biaya, alat (Rp)', 'Prive & Setor / Pindah Keluar (Rp)', 'SEHARUSNYA di Laci (Rp)', 'Uang Fisik Dihitung (isi di sini)', 'Selisih (Rp)', 'Status', 'Catatan kasir']);
+    const L = { w: `${BK('D')},"${W_LACI}"` };
+    let prevClose = d.open.laci;
+    if (!days.length) for (let c = 1; c <= 11; c++) xlPut(lc, lc.getRow(5).getCell(c).address, null);
+    days.forEach((day, i) => {
+        const rr1 = lcFirst + i;
+        const evL = d.events.filter(e => e.date === day && e.wallet === 'laci');
+        const sj = (g, f, cat) => evL.filter(e => (g ? e.group === g : true) && (cat ? e.cat === cat : true)).reduce((s, e) => s + e[f], 0);
+        const penj = sj('Operasional', 'masuk', CAT_JUAL_T);
+        const dana = sj('Pendanaan', 'masuk') + sj('Pindah Dana', 'masuk');
+        const keluar1 = sj('Operasional', 'keluar') + sj('Investasi', 'keluar');
+        const keluar2 = sj('Pendanaan', 'keluar') + sj('Pindah Dana', 'keluar');
+        const close = prevClose + penj + dana - keluar1 - keluar2;
+        xlPut(lc, `A${rr1}`, xlUtcDate(day), { fmt: XL_DATE, align: 'center' });
+        if (i === 0) xlF(lc, `B${rr1}`, `${q('Buku Kas')}J${bkFirst}`, prevClose); else xlF(lc, `B${rr1}`, `G${rr1 - 1}`, prevClose);
+        xlF(lc, `C${rr1}`, `SUMIFS(${BK('H')},${BK('B')},$A${rr1},${L.w},${BK('F')},"${CAT_JUAL_T}")`, penj);
+        xlF(lc, `D${rr1}`, `SUMIFS(${BK('H')},${BK('B')},$A${rr1},${L.w},${BK('E')},"Pendanaan")+SUMIFS(${BK('H')},${BK('B')},$A${rr1},${L.w},${BK('E')},"Pindah Dana")`, dana);
+        xlF(lc, `E${rr1}`, `SUMIFS(${BK('I')},${BK('B')},$A${rr1},${L.w},${BK('E')},"Operasional")+SUMIFS(${BK('I')},${BK('B')},$A${rr1},${L.w},${BK('E')},"Investasi")`, keluar1);
+        xlF(lc, `F${rr1}`, `SUMIFS(${BK('I')},${BK('B')},$A${rr1},${L.w},${BK('E')},"Pendanaan")+SUMIFS(${BK('I')},${BK('B')},$A${rr1},${L.w},${BK('E')},"Pindah Dana")`, keluar2);
+        xlF(lc, `G${rr1}`, `B${rr1}+C${rr1}+D${rr1}-E${rr1}-F${rr1}`, close, { bold: true, fill: XL.green });
+        const h = xlPut(lc, `H${rr1}`, null, { fmt: XL_NUM, fill: XL.yellow, color: XL.blue, bold: true });
+        h.dataValidation = { type: 'decimal', operator: 'greaterThanOrEqual', allowBlank: true, formulae: [0], showErrorMessage: true, errorTitle: 'Angka saja', error: 'Isi dengan nominal uang fisik (angka, tanpa titik).' };
+        xlF(lc, `I${rr1}`, `IF(H${rr1}="","",H${rr1}-G${rr1})`, '');
+        xlPut(lc, `J${rr1}`, { formula: `IF(H${rr1}="","Belum dihitung",IF(ABS(I${rr1})<1,"COCOK",IF(I${rr1}<0,"KURANG","LEBIH")))`, result: 'Belum dihitung' }, { bold: true, align: 'center' });
+        xlPut(lc, `K${rr1}`, null);
+        prevClose = close;
+    });
+    const lcT = lcEnd + 1;
+    xlPut(lc, `A${lcT}`, 'Akhir periode');
+    for (let c = 2; c <= 11; c++) xlPut(lc, lc.getRow(lcT).getCell(c).address, null);
+    xlPut(lc, `F${lcT}`, 'Seharusnya di laci:', { bold: true, align: 'right' });
+    xlF(lc, `G${lcT}`, days.length ? `G${lcEnd}` : `${q('Buku Kas')}J${bkFirst}`, days.length ? prevClose : d.open.laci, { bold: true });
+    xlTotal(lc, lcT, 11);
+    lc.addConditionalFormatting({ ref: `J${lcFirst}:J${lcEnd}`, rules: [
+        { type: 'containsText', operator: 'containsText', text: 'KURANG', priority: 1, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.red } }, font: { color: { argb: 'FFB91C1C' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'LEBIH', priority: 2, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.amber } }, font: { color: { argb: 'FFB45309' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'COCOK', priority: 3, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.green } }, font: { color: { argb: 'FF047857' }, bold: true } } }] });
+    lc.views = [{ state: 'frozen', ySplit: 4, xSplit: 1, showGridLines: false }];
+
+    /* ===== PRODUK TERJUAL ===== */
+    const pr = S['Produk Terjual'];
+    const prEnd = 4 + Math.max(d.prods.length, 1), prT = prEnd + 1;
+    xlSheetBase(pr, 'Produk & Layanan Terjual (Urut Pendapatan Terbesar)', periode, [10, 36, 26, 12, 10, 17, 16, 16, 11, 12]);
+    xlHead(pr, 4, ['Peringkat', 'Produk / Layanan', 'Kategori', 'Terjual (Qty)', 'Satuan', 'Pendapatan (Rp)', 'HPP (Rp)', 'Laba (Rp)', 'Margin', '% dari Omset']);
+    if (!d.prods.length) for (let c = 1; c <= 10; c++) xlPut(pr, pr.getRow(5).getCell(c).address, null);
+    d.prods.forEach((p, i) => {
+        const rw = 5 + i;
+        xlPut(pr, `A${rw}`, i + 1, { align: 'center' });
+        xlPut(pr, `B${rw}`, p.name);
+        xlPut(pr, `C${rw}`, p.cat || '-');
+        xlF(pr, `D${rw}`, `SUMPRODUCT((${DI('C')}=$B${rw})*${DI('E')})`, p.qty, { fmt: '#,##0' });
+        xlPut(pr, `E${rw}`, p.unit || '', { align: 'center' });
+        xlF(pr, `F${rw}`, `SUMPRODUCT((${DI('C')}=$B${rw})*${DI('H')})`, p.rev);
+        xlF(pr, `G${rw}`, `SUMPRODUCT((${DI('C')}=$B${rw})*${DI('J')})`, p.cogs);
+        xlF(pr, `H${rw}`, `F${rw}-G${rw}`, p.rev - p.cogs);
+        xlF(pr, `I${rw}`, `IF(F${rw}=0,0,H${rw}/F${rw})`, p.rev ? (p.rev - p.cogs) / p.rev : 0, { fmt: '0.0%' });
+        xlF(pr, `J${rw}`, `IF(F$${prT}=0,0,F${rw}/F$${prT})`, d.revenue ? p.rev / d.revenue : 0, { fmt: '0.0%' });
+    });
+    xlPut(pr, `A${prT}`, 'TOTAL');
+    for (let c = 2; c <= 10; c++) xlPut(pr, pr.getRow(prT).getCell(c).address, null);
+    xlF(pr, `F${prT}`, `SUM(F5:F${prEnd})`, d.revenue);
+    xlF(pr, `G${prT}`, `SUM(G5:G${prEnd})`, d.cogs);
+    xlF(pr, `H${prT}`, `F${prT}-G${prT}`, d.revenue - d.cogs);
+    xlF(pr, `I${prT}`, `IF(F${prT}=0,0,H${prT}/F${prT})`, d.revenue ? (d.revenue - d.cogs) / d.revenue : 0, { fmt: '0.0%' });
+    xlTotal(pr, prT, 10);
+    xlPut(pr, `B${prT + 1}`, 'Pemeriksaan: total pendapatan = total sheet Penjualan?', { italic: true, border: false });
+    xlPut(pr, `F${prT + 1}`, { formula: `IF(ABS(F${prT}-${q('Penjualan')}I${pjT})<1,"COCOK","SELISIH")`, result: 'COCOK' }, { bold: true, align: 'center', border: false });
+    pr.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+
+    /* ===== STOK PERSEDIAAN ===== */
+    const st = S['Stok Persediaan'];
+    const stEnd = 4 + Math.max(products.length, 1), stT = stEnd + 1;
+    xlSheetBase(st, 'Stok & Nilai Persediaan', `Posisi stok saat file dibuat (${new Date().toLocaleString('id-ID')}). Bukan per tanggal periode.`, [34, 26, 10, 12, 18, 18, 16, 18, 12, 44]);
+    xlHead(st, 4, ['Produk / Layanan', 'Kategori', 'Satuan', 'Stok', 'Harga Beli / Satuan (Rp)', 'Nilai Persediaan (Rp)', 'Harga Jual (Rp)', 'Nilai Jual Stok (Rp)', 'Status', 'Catatan']);
+    let invSum = 0, saleSum = 0;
+    products.forEach((p, i) => {
+        const rw = 5 + i, m = getMaterial(p), stt = stockStatus(p), svc = isService(p);
+        const stok = availableStock(p), own = m ? 0 : ownUnitCost(p);
+        xlPut(st, `A${rw}`, p.name);
+        xlPut(st, `B${rw}`, p.category || '-');
+        xlPut(st, `C${rw}`, p.unit || '', { align: 'center' });
+        xlPut(st, `D${rw}`, stok, { fmt: '#,##0', align: 'center' });
+        xlPut(st, `E${rw}`, own, { fmt: XL_NUM, color: XL.blue });
+        xlF(st, `F${rw}`, `MAX(D${rw},0)*E${rw}`, Math.max(stok, 0) * own);
+        xlPut(st, `G${rw}`, p.price, { fmt: XL_NUM });
+        const nj = svc ? 0 : Math.max(stok, 0) * p.price;
+        if (svc) xlPut(st, `H${rw}`, 0, { fmt: XL_NUM }); else xlF(st, `H${rw}`, `MAX(D${rw},0)*G${rw}`, nj);
+        xlPut(st, `I${rw}`, stt === 'out' ? 'HABIS' : stt === 'low' ? 'MENIPIS' : 'Aman', { align: 'center', bold: stt !== 'ok', color: stt === 'out' ? 'FFB91C1C' : stt === 'low' ? 'FFB45309' : XL.ink });
+        xlPut(st, `J${rw}`, m ? `Memakai ${p.materialQty} ${m.unit} ${m.name}; nilainya ada di stok bahan.` : (svc ? 'Layanan: tidak dihitung sebagai nilai jual stok.' : (own > 0 ? null : 'Harga beli belum diisi.')), { italic: true, color: XL.grey });
+        invSum += Math.max(stok, 0) * own; saleSum += nj;
+    });
+    if (!products.length) for (let c = 1; c <= 10; c++) xlPut(st, st.getRow(5).getCell(c).address, null);
+    xlPut(st, `A${stT}`, 'TOTAL');
+    for (let c = 2; c <= 10; c++) xlPut(st, st.getRow(stT).getCell(c).address, null);
+    xlF(st, `F${stT}`, `SUM(F5:F${stEnd})`, invSum);
+    xlF(st, `H${stT}`, `SUM(H5:H${stEnd})`, saleSum);
+    xlTotal(st, stT, 10);
+    st.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+    st.autoFilter = `A4:J${stEnd}`;
+
+    /* ===== TRANSAKSI DIHAPUS ===== */
+    const td = S['Transaksi Dihapus'];
+    const tdEnd = 4 + Math.max(d.deleted.length, 1), tdT = tdEnd + 1;
+    xlSheetBase(td, 'Transaksi yang Dihapus (Jejak Audit)', periode + '  ·  hanya penghapusan yang dilakukan di perangkat ini', [6, 18, 28, 24, 18, 20, 10, 15, 50, 18]);
+    xlHead(td, 4, ['No', 'Dihapus Pada', 'Dihapus Oleh', 'ID Nota', 'Waktu Transaksi', 'Pelanggan', 'Metode', 'Total (Rp)', 'Isi Nota', 'Stok Dikembalikan']);
+    if (!d.deleted.length) { for (let c = 1; c <= 10; c++) xlPut(td, td.getRow(5).getCell(c).address, null); xlPut(td, 'B5', '(tidak ada transaksi dihapus)', { italic: true, color: XL.grey }); }
+    d.deleted.forEach((l, i) => {
+        const rw = 5 + i;
+        xlPut(td, `A${rw}`, i + 1, { align: 'center' });
+        xlPut(td, `B${rw}`, xlIsoToDate(l.deletedAt), { fmt: XL_DT, align: 'center' });
+        xlPut(td, `C${rw}`, l.by || '-');
+        xlPut(td, `D${rw}`, l.id);
+        xlPut(td, `E${rw}`, l.trxAt ? xlIsoToDate(l.trxAt) : '-', { fmt: XL_DT, align: 'center' });
+        xlPut(td, `F${rw}`, l.customer || '-');
+        xlPut(td, `G${rw}`, l.method === 'qris' ? 'QRIS' : 'Tunai', { align: 'center' });
+        xlPut(td, `H${rw}`, l.total, { fmt: XL_NUM });
+        xlPut(td, `I${rw}`, l.items || '-', { wrap: true });
+        xlPut(td, `J${rw}`, l.restored ? 'Ya' : 'Tidak', { align: 'center' });
+    });
+    xlPut(td, `A${tdT}`, 'TOTAL');
+    for (let c = 2; c <= 10; c++) xlPut(td, td.getRow(tdT).getCell(c).address, null);
+    xlF(td, `H${tdT}`, `SUM(H5:H${tdEnd})`, d.deleted.reduce((s, l) => s + l.total, 0));
+    xlTotal(td, tdT, 10);
+    td.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+
+    /* ===== RINGKASAN ===== */
+    const rs = S['Ringkasan'];
+    xlSheetBase(rs, 'PRINT INSYA: Laporan Keuangan', periode, [50, 22, 18, 78]);
+    const line = (row, label, f, res, o = {}) => {
+        xlPut(rs, `A${row}`, label, { bold: !!o.bold, fill: o.fill, indent: o.indent });
+        xlF(rs, `B${row}`, f, res, { bold: !!o.bold, fill: o.fill, fmt: o.fmt, size: o.size });
+        xlPut(rs, `C${row}`, o.status || null, { bold: true, align: 'center', fill: o.fill });
+        xlPut(rs, `D${row}`, o.note || null, { italic: true, color: XL.grey, wrap: true, fill: o.fill });
+    };
+    xlSection(rs, 4, 'A. POSISI UANG DI AKHIR PERIODE', 4);
+    line(5, 'Uang di LACI seharusnya', `${q('Arus Kas')}B${AK.akhir}`, d.closing.laci, { bold: true, fill: XL.green, size: 12, note: 'Hitung uang fisik di laci lalu isi di sheet "Laci Harian" untuk melihat selisih / kebocoran.' });
+    line(6, 'Saldo Rekening / QRIS seharusnya', `${q('Arus Kas')}C${AK.akhir}`, d.closing.rekening, { bold: true, note: 'Cocokkan dengan mutasi bank / dashboard QRIS. Belum dipotong biaya QRIS dan jeda pencairan.' });
+    line(7, 'Total kas', 'B5+B6', d.closing.laci + d.closing.rekening, { bold: true, fill: XL.soft });
+    line(8, 'Nilai persediaan barang (stok saat ini × harga beli)', `${q('Stok Persediaan')}F${stT}`, invSum, { note: 'Posisi stok saat file dibuat, bukan per tanggal periode.' });
+    xlSection(rs, 10, 'B. HASIL USAHA PERIODE INI', 4);
+    line(11, 'Omset (penjualan setelah diskon)', `${q('Laba Rugi')}B${LR.rev}`, d.revenue);
+    line(12, '(−) HPP / modal barang terjual', `${q('Laba Rugi')}B${LR.hpp}`, d.cogs);
+    line(13, 'Laba kotor', `${q('Laba Rugi')}B${LR.gross}`, d.gross, { bold: true });
+    line(14, '(−) Biaya operasional', `${q('Laba Rugi')}B${LR.opexT}`, d.opexTotal);
+    line(15, 'LABA / (RUGI) BERSIH', `${q('Laba Rugi')}B${LR.net}`, d.net, { bold: true, fill: XL.amber, size: 12, note: 'Laba bukan sama dengan uang di tangan. Lihat penjelasannya di sheet "Arus Kas" bagian rekonsiliasi.' });
+    xlPut(rs, 'C15', { formula: `${q('Laba Rugi')}B${LR.status}`, result: d.net > 0 ? 'LABA' : d.net < 0 ? 'RUGI' : 'IMPAS' }, { bold: true, align: 'center', fill: XL.amber });
+    xlSection(rs, 17, 'C. ARUS UANG PERIODE INI', 4);
+    const inRes = d.sum(e => e.group !== 'Pindah Dana', 'masuk'), outRes = d.sum(e => e.group !== 'Pindah Dana', 'keluar');
+    line(18, 'Uang masuk (penjualan + modal)', `SUMIFS(${BK('H')},${BK('E')},"<>Saldo Awal",${BK('E')},"<>Pindah Dana")`, inRes);
+    line(19, 'Uang keluar (stok, biaya, peralatan, prive)', `SUMIFS(${BK('I')},${BK('E')},"<>Saldo Awal",${BK('E')},"<>Pindah Dana")`, outRes);
+    line(20, 'Kenaikan / (penurunan) kas', 'B18-B19', inRes - outRes, { bold: true, fill: XL.soft, note: 'Pindah dana antar laci dan rekening tidak dihitung karena hanya memindahkan uang.' });
+    xlSection(rs, 22, 'D. PEMERIKSAAN KEBOCORAN & KEWAJARAN', 4);
+    xlHead(rs, 23, ['Pemeriksaan', 'Nilai', 'Status', 'Penjelasan']);
+    const chk = (row, label, f, res, statusF, statusRes, note, fmt) => {
+        xlPut(rs, `A${row}`, label, { wrap: true });
+        xlF(rs, `B${row}`, f, res, { fmt: fmt || XL_NUM });
+        xlPut(rs, `C${row}`, { formula: statusF, result: statusRes }, { bold: true, align: 'center' });
+        xlPut(rs, `D${row}`, note, { italic: true, color: XL.grey, wrap: true });
+        rs.getRow(row).height = 30;
+    };
+    chk(24, 'Arus kas cocok dengan Buku Kas (selisih)', `${q('Arus Kas')}B${AK.cek}+${q('Arus Kas')}C${AK.cek}`, 0, `${q('Arus Kas')}D${AK.cek}`, 'COCOK', 'Total semua uang masuk-keluar harus sama dengan saldo di Buku Kas.');
+    chk(25, 'Laba → kas terjelaskan (selisih rekonsiliasi)', `${q('Arus Kas')}D${AK.recChk}`, 0, `${q('Arus Kas')}D${AK.recStatus}`, 'COCOK', 'Laba ditambah/dikurangi stok, peralatan, modal, dan prive harus sama dengan kenaikan kas.');
+    const lcRange = `${q('Laci Harian')}J${lcFirst}:J${lcEnd}`, lcFisik = `${q('Laci Harian')}H${lcFirst}:H${lcEnd}`;
+    chk(26, 'Hari dengan selisih laci (KURANG / LEBIH)', `COUNTIF(${lcRange},"KURANG")+COUNTIF(${lcRange},"LEBIH")`, 0, `IF(COUNT(${lcFisik})=0,"BELUM DIHITUNG",IF(B26=0,"OK","PERIKSA"))`, 'BELUM DIHITUNG', 'Isi uang fisik harian di sheet Laci Harian. Selisih KURANG = uang laci lebih sedikit dari catatan.', '0');
+    chk(27, 'Transaksi dihapus pada periode (jumlah nota)', `COUNTA(${q('Transaksi Dihapus')}D5:D${tdEnd})`, d.deleted.length, `IF(B27=0,"OK","PERIKSA")`, d.deleted.length === 0 ? 'OK' : 'PERIKSA', 'Menghapus nota setelah uang diterima adalah celah kebocoran. Cek alasan tiap nota di sheet Transaksi Dihapus.', '0');
+    chk(28, 'Nilai transaksi yang dihapus (Rp)', `${q('Transaksi Dihapus')}H${tdT}`, d.deleted.reduce((s, l) => s + l.total, 0), `IF(B28=0,"OK","PERIKSA")`, d.deleted.length === 0 ? 'OK' : 'PERIKSA', 'Total uang pada nota yang dihapus.');
+    chk(29, 'Diskon yang diberikan (Rp)', `${q('Penjualan')}H${pjT}`, d.discount, `"INFO"`, 'INFO', 'Diskon sudah dikurangkan dari omset. Pastikan sesuai kebijakan toko.');
+    chk(30, 'Baris penjualan tanpa HPP', `COUNTIF(${DI('L')},"HPP kosong*")`, d.noCostLines, `IF(B30=0,"OK","PERIKSA")`, d.noCostLines === 0 ? 'OK' : 'PERIKSA', 'Barang terjual tanpa harga beli membuat laba terlihat terlalu besar. Isi harga beli di Barang & Jasa.', '0');
+    chk(31, 'Catatan modal lama tanpa keterangan laci / rekening', `COUNTIF(${BK('L')},"anggapan*")`, d.assumedCount, `IF(B31=0,"OK","INFO")`, d.assumedCount === 0 ? 'OK' : 'INFO', 'Catatan lama dianggap uang tunai (laci). Catatan baru selalu menyimpan dompetnya.', '0');
+    const bookInv = d.stokAll - d.hppAll;
+    xlPut(rs, 'A32', 'Persediaan menurut pembukuan (seluruh waktu): pembelian stok − HPP terjual', { wrap: true });
+    xlF(rs, 'B32', `${Math.round(d.stokAll * 100) / 100}-${Math.round(d.hppAll * 100) / 100}`, bookInv, { color: XL.blue });
+    xlPut(rs, 'C32', 'INFO', { bold: true, align: 'center' });
+    xlPut(rs, 'D32', 'Angka seluruh waktu dari aplikasi (bukan hanya periode ini). Pembelian stok Rp ' + Math.round(d.stokAll).toLocaleString('id-ID') + ' dikurangi HPP terjual Rp ' + Math.round(d.hppAll).toLocaleString('id-ID') + '.', { italic: true, color: XL.grey, wrap: true });
+    rs.getRow(32).height = 30;
+    chk(33, 'Selisih persediaan: menurut stok − menurut pembukuan', `B8-B32`, invSum - bookInv, `IF(ABS(B33)<1,"OK","PERIKSA")`, Math.abs(invSum - bookInv) < 1 ? 'OK' : 'PERIKSA', 'Selisih biasanya dari stok awal atau penyesuaian stok yang tidak dicatat sebagai pembelian, atau stok hilang / rusak.');
+    const negN = (d.closing.laci < 0 ? 1 : 0) + (d.closing.rekening < 0 ? 1 : 0);
+    chk(34, 'Saldo laci atau rekening NEGATIF (jumlah dompet)', '(B5<0)+(B6<0)', negN, 'IF(B34=0,"OK","PERIKSA")', negN === 0 ? 'OK' : 'PERIKSA', 'Saldo negatif tidak mungkin di dunia nyata. Biasanya modal awal atau setoran belum dicatat: catat sebagai "Modal Masuk" di menu Modal, pilih dompetnya.', '0');
+    rs.addConditionalFormatting({ ref: 'C15 C24:C34', rules: [
+        { type: 'containsText', operator: 'containsText', text: 'PERIKSA', priority: 1, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.red } }, font: { color: { argb: 'FFB91C1C' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'SELISIH', priority: 2, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.red } }, font: { color: { argb: 'FFB91C1C' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'RUGI', priority: 3, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.red } }, font: { color: { argb: 'FFB91C1C' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'COCOK', priority: 4, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.green } }, font: { color: { argb: 'FF047857' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'OK', priority: 5, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.green } }, font: { color: { argb: 'FF047857' }, bold: true } } },
+        { type: 'containsText', operator: 'containsText', text: 'LABA', priority: 6, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: XL.green } }, font: { color: { argb: 'FF047857' }, bold: true } } }] });
+    rs.getRow(5).height = 24;
+
+    /* ===== CATATAN ===== */
+    const ct = S['Catatan'];
+    xlSheetBase(ct, 'Catatan, Asumsi & Cara Membaca', periode, [4, 130]);
+    const notes = [
+        ['CARA MEMBACA FILE INI', null],
+        ['1', 'Mulai dari sheet RINGKASAN: posisi uang (laci & rekening), hasil usaha, dan pemeriksaan kebocoran.'],
+        ['2', 'ARUS KAS menjelaskan ke mana uang pergi: operasional, investasi, pendanaan, plus rekonsiliasi kenapa laba tidak sama dengan uang di tangan.'],
+        ['3', 'LACI HARIAN: kolom kuning diisi kasir dengan uang fisik hasil hitung. Selisih KURANG berarti uang laci lebih sedikit dari catatan.'],
+        ['4', 'BUKU KAS adalah buku besar: setiap uang masuk/keluar satu baris, dengan saldo berjalan per dompet. Semua sheet lain menarik angkanya dari sini.'],
+        ['5', 'PENJUALAN, DETAIL ITEM, dan PRODUK TERJUAL menunjukkan apa yang terjual. STOK PERSEDIAAN menunjukkan nilai barang yang masih ada.'],
+        ['ASUMSI & BATASAN (baca sebelum mengambil keputusan)', null],
+        ['•', 'Dua dompet: Laci (tunai) dan Rekening / QRIS. Penjualan QRIS dianggap masuk rekening saat nota dibuat; biaya QRIS dan jeda pencairan tidak dihitung.'],
+        ['•', 'Saldo awal laci/rekening dihitung dari SEMUA catatan sebelum tanggal mulai. Uang yang sudah ada sebelum memakai aplikasi harus dicatat sebagai "Modal Masuk" agar saldo awalnya benar.'],
+        ['•', 'Catatan modal lama (dibuat sebelum ada pilihan dompet) dianggap tunai di laci, dan diberi tanda "anggapan" di Buku Kas.'],
+        ['•', 'HPP dibekukan saat transaksi. Mengubah harga beli kemudian tidak mengubah laba nota lama. Barang tanpa harga beli dihitung HPP Rp 0 dan diberi tanda.'],
+        ['•', 'Pembelian stok bukan biaya; menjadi HPP saat terjual. Pembelian peralatan dan prive tidak mengurangi laba.'],
+        ['•', 'Jejak transaksi dihapus hanya mencatat penghapusan yang dilakukan di perangkat ini sejak fitur ini dipasang.'],
+        ['•', 'Persediaan menurut stok vs pembukuan bisa berbeda karena stok awal, penyesuaian stok manual, atau barang hilang/rusak. Itu sinyal untuk dicek, bukan kesalahan hitung.'],
+        ['•', 'Angka biru = angka masukan/hasil tarikan dari aplikasi; hitam = rumus. Semua total adalah rumus sehingga bisa ditelusuri.']
+    ];
+    notes.forEach(([a, b], i) => {
+        const rw = 4 + i;
+        if (b === null) { xlSection(ct, rw, a, 2); }
+        else { xlPut(ct, `A${rw}`, a, { align: 'center', border: false }); xlPut(ct, `B${rw}`, b, { wrap: true, border: false }); ct.getRow(rw).height = Math.max(18, Math.ceil(b.length / 125) * 15); }
+    });
+    return wb;
+}
+
+/* ---------- Tampilan & tombol ---------- */
+function exportRange() {
+    const f = document.getElementById('ex-from').value, t = document.getElementById('ex-to').value;
+    return exportBounds(f, t);
+}
+function setExportPreset(kind) {
+    const now = new Date();
+    const key = (y, m, d) => dateKey(new Date(y, m, d));
+    const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+    let from, to = key(y, m, d);
+    if (kind === 'today') from = to;
+    else if (kind === 'yesterday') { from = to = key(y, m, d - 1); }
+    else if (kind === '7') from = key(y, m, d - 6);
+    else if (kind === 'month') from = key(y, m, 1);
+    else if (kind === 'lastmonth') { from = key(y, m - 1, 1); to = key(y, m, 0); }
+    else if (kind === 'year') from = key(y, 0, 1);
+    else { from = ''; to = ''; }
+    document.getElementById('ex-from').value = from;
+    document.getElementById('ex-to').value = to;
+    document.querySelectorAll('.ex-preset').forEach(b => b.classList.toggle('ex-preset-on', b.dataset.k === kind));
+    renderExportPreview();
+}
+function initExportTab() {
+    if (!document.getElementById('ex-from').value && !document.getElementById('ex-to').value && !document.querySelector('.ex-preset-on')) setExportPreset('month');
+    else renderExportPreview();
+}
+function renderExportPreview() {
+    const { from, to } = exportRange();
+    const d = financeData(from, to);
+    const set = (id, v) => { document.getElementById(id).innerText = v; };
+    document.getElementById('ex-range-info').innerText = `${fmtDateID(from)} s/d ${fmtDateID(to)}`;
+    set('ex-laci', rupiah(d.closing.laci));
+    set('ex-rek', rupiah(d.closing.rekening));
+    set('ex-total', rupiah(d.closing.laci + d.closing.rekening));
+    set('ex-omset', rupiah(d.revenue));
+    set('ex-gross', rupiah(d.gross));
+    const net = document.getElementById('ex-net');
+    net.innerText = rupiah(d.net);
+    net.className = 'text-2xl font-extrabold mt-1 ' + (d.net < 0 ? 'text-rose-600' : 'text-emerald-600');
+    set('ex-count', `${d.sales.length} nota · ${d.events.length} catatan uang`);
+    const flags = [];
+    if (d.noCostLines) flags.push(`${d.noCostLines} baris penjualan belum punya harga beli (laba bisa terlalu besar)`);
+    if (d.assumedCount) flags.push(`${d.assumedCount} catatan modal lama tanpa keterangan laci/rekening (dianggap tunai)`);
+    if (d.deleted.length) flags.push(`${d.deleted.length} transaksi dihapus pada periode ini`);
+    if (d.closing.laci < 0) flags.push('Saldo laci NEGATIF: ada uang keluar yang belum ditutup uang masuk. Biasanya modal awal laci belum dicatat di menu Modal.');
+    if (d.closing.rekening < 0) flags.push('Saldo rekening NEGATIF: periksa modal awal atau pindah dana yang belum dicatat.');
+    document.getElementById('ex-flags').innerHTML = flags.length
+        ? flags.map(f => `<p class="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(f)}</p>`).join('')
+        : '<p class="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg px-3 py-2"><i class="fa-solid fa-circle-check"></i> Tidak ada peringatan data pada periode ini.</p>';
+}
+async function exportExcel() {
+    const btn = document.getElementById('ex-btn');
+    const { from, to } = exportRange();
+    btn.disabled = true;
+    btn.classList.add('opacity-60');
+    notify('Menyusun file Excel...', { type: 'info', duration: 2500 });
+    try {
+        const ExcelJS = await loadExcelJS();
+        const wb = buildWorkbook(ExcelJS, financeData(from, to));
+        const buf = await wb.xlsx.writeBuffer();
+        const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `Laporan-Keuangan-PRINT-INSYA_${from}_sd_${to}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        notify(`File Excel periode ${fmtDateID(from)} s/d ${fmtDateID(to)} diunduh.`, { type: 'success', duration: 6000 });
+    } catch (e) {
+        console.error(e);
+        notify('Gagal membuat Excel: ' + (e.message || e), { type: 'danger', duration: 0 });
+    } finally {
+        btn.disabled = false;
+        btn.classList.remove('opacity-60');
+    }
 }
