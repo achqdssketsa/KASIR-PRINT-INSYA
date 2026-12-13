@@ -515,6 +515,21 @@
                         <p class="text-[11px] text-slate-500">Setiap transaksi, perubahan barang, dan catatan modal otomatis dikirim ke Firestore. Tombol <b>Sinkronkan Sekarang</b> menggabungkan data perangkat ini dengan cloud tanpa menimpa yang lebih baru (aman dipakai kapan saja). Dua tombol lainnya bersifat menimpa: pakai hanya bila Anda yakin salah satu sisi sudah benar. Setelah <b>Pulihkan dari File</b>, data juga otomatis dikirim ke cloud. Gambar QRIS tetap disimpan di perangkat saja. Bila status merah, baca pesannya lalu klik <b>Tes Koneksi Cloud</b>.</p>
                     </div>
 
+                    <div class="bg-white p-6 rounded-2xl border-2 border-rose-200 shadow-sm space-y-4">
+                        <div>
+                            <h3 class="font-extrabold text-navy-900 text-base flex items-center gap-2"><i class="fa-solid fa-broom text-rose-600"></i> Mulai Pencatatan Baru (Bersihkan Data Lama)</h3>
+                            <p class="text-xs text-slate-500 mt-1">Menghapus transaksi dan catatan modal <b>sebelum</b> tanggal yang dipilih, lalu mencatat saldo awal laci sesuai uang fisik. Cocok bila data lama hanya uji coba atau Anda ingin pembukuan resmi mulai dari tanggal tertentu. Stok barang tidak diubah.</p>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div><label class="block text-xs font-semibold text-slate-600 mb-1">Mulai dari tanggal</label><input type="date" id="rst-date" onchange="renderResetPreview()" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"></div>
+                            <div><label class="block text-xs font-semibold text-slate-600 mb-1">Uang tunai di laci (Rp)</label><input type="number" id="rst-laci" min="0" placeholder="hitung uang fisik" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"></div>
+                            <div><label class="block text-xs font-semibold text-slate-600 mb-1">Saldo rekening / QRIS (Rp)</label><input type="number" id="rst-rek" min="0" placeholder="kosongkan bila 0" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"></div>
+                        </div>
+                        <div id="rst-preview" class="text-xs bg-rose-50 border border-rose-200 rounded-xl p-3 space-y-1 text-slate-700"></div>
+                        <button onclick="startFreshRecords()" class="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-extrabold"><i class="fa-solid fa-trash-can"></i> Hapus Data Lama &amp; Mulai Baru</button>
+                        <p class="text-[11px] text-slate-500">Sebelum menghapus, aplikasi otomatis mengunduh file cadangan. Penghapusan ikut tersinkron ke perangkat lain bila sinkron cloud aktif.</p>
+                    </div>
+
                     <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
                         <h3 class="font-extrabold text-navy-900 text-base flex items-center gap-2"><i class="fa-solid fa-database text-navy-800"></i> Penyimpanan &amp; Cadangan Data</h3>
                         <div id="storage-info" class="text-xs space-y-1.5 text-slate-600"></div>

@@ -397,7 +397,7 @@ function switchTab(tabId) {
     if (tabId === 'produk') renderProductsTable();
     if (tabId === 'modal') renderCapital();
     if (tabId === 'ekspor') initExportTab();
-    if (tabId === 'pengaturan') { fillReceiptMode(); renderQrisManager(); renderWaSaved(); updateNotifPermStatus(); renderStorageInfo(); renderCloudStatus(); }
+    if (tabId === 'pengaturan') { initResetTool(); fillReceiptMode(); renderQrisManager(); renderWaSaved(); updateNotifPermStatus(); renderStorageInfo(); renderCloudStatus(); }
 }
 function switchPosMode(mode) {
     const isPrint = mode === 'print';
@@ -3128,4 +3128,68 @@ async function exportExcel() {
         btn.disabled = false;
         btn.classList.remove('opacity-60');
     }
+}
+
+/* =========================================================
+   MULAI PENCATATAN BARU: hapus catatan sebelum tanggal tertentu + catat saldo awal
+   ========================================================= */
+function initResetTool() {
+    const el = document.getElementById('rst-date');
+    if (el && !el.value) { const n = new Date(); el.value = dateKey(new Date(n.getFullYear(), n.getMonth(), 1)); }
+    renderResetPreview();
+}
+function resetScope() {
+    const cut = document.getElementById('rst-date').value;
+    if (!cut) return null;
+    const trx = transactions.filter(t => dateKey(t.timestamp) < cut);
+    const cap = capital.filter(c => c.date < cut);
+    const bal = { laci: 0, rekening: 0 };
+    buildCashEvents().filter(e => e.date < cut).forEach(e => { bal[e.wallet] += e.masuk - e.keluar; });
+    return { cut, trx, cap, bal, trxSum: trx.reduce((s, t) => s + t.total, 0) };
+}
+function renderResetPreview() {
+    const el = document.getElementById('rst-preview');
+    if (!el) return;
+    const sc = resetScope();
+    if (!sc) { el.innerHTML = 'Pilih tanggal mulai.'; return; }
+    el.innerHTML = `<p>Akan dihapus (tanggal sebelum <b>${fmtDateID(sc.cut)}</b>): <b>${sc.trx.length}</b> transaksi (total ${rupiah(sc.trxSum)}) dan <b>${sc.cap.length}</b> catatan modal/pengeluaran.</p>
+        <p>Saldo menurut catatan yang akan dihapus itu: laci <b>${rupiah(sc.bal.laci)}</b>, rekening/QRIS <b>${rupiah(sc.bal.rekening)}</b>. Angka ini yang tadinya muncul sebagai "saldo awal" di Excel.</p>
+        <p>Catatan pada tanggal ${fmtDateID(sc.cut)} dan sesudahnya <b>tidak</b> dihapus.</p>`;
+}
+function startFreshRecords() {
+    const sc = resetScope();
+    if (!sc) return alert('Pilih tanggal mulai dulu.');
+    const laci = Math.max(0, Math.round(parseFloat(document.getElementById('rst-laci').value) || 0));
+    const rek = Math.max(0, Math.round(parseFloat(document.getElementById('rst-rek').value) || 0));
+    if (!sc.trx.length && !sc.cap.length && !laci && !rek) return alert('Tidak ada catatan sebelum tanggal itu dan tidak ada saldo awal untuk dicatat.');
+    const ket = `Akan MENGHAPUS ${sc.trx.length} transaksi dan ${sc.cap.length} catatan modal sebelum ${fmtDateID(sc.cut)}.\n` +
+        `Saldo awal yang akan dicatat: laci ${rupiah(laci)}, rekening/QRIS ${rupiah(rek)}.\n\nSebuah file cadangan akan diunduh dulu.\nKetik HAPUS untuk melanjutkan.`;
+    const jawab = prompt(ket);
+    if (jawab === null) return;
+    if (String(jawab).trim().toUpperCase() !== 'HAPUS') return alert('Dibatalkan: kata HAPUS tidak diketik.');
+
+    exportBackup();                                   // pengaman: cadangan penuh sebelum menghapus
+
+    const trxIds = sc.trx.map(t => t.id);
+    const capIds = sc.cap.map(c => c.id);
+    transactions = transactions.filter(t => !trxIds.includes(t.id));
+    trxIds.forEach(id => removeTrx(id));              // juga mencatat batu nisan cloud
+    capital = capital.filter(c => !capIds.includes(c.id));
+    capIds.forEach(id => cloudDeleteDoc('capital', id));
+
+    const now = new Date().toISOString();
+    const mk = (wallet, amount, label) => ({
+        id: 'c-' + Date.now() + '-' + wallet, date: sc.cut, type: 'masuk', category: 'Modal Toko',
+        note: `Saldo awal ${label} (mulai pencatatan baru)`, amount, wallet, createdAt: now
+    });
+    if (laci > 0) capital.push(mk('laci', laci, 'laci'));
+    if (rek > 0) capital.push(mk('rekening', rek, 'rekening / QRIS'));
+    saveCapital();
+    try { localStorage.setItem('insya_last_reset', JSON.stringify({ at: now, cut: sc.cut, trx: trxIds.length, cap: capIds.length, laci, rek })); } catch (e) { /* abaikan */ }
+
+    document.getElementById('rst-laci').value = '';
+    document.getElementById('rst-rek').value = '';
+    afterRemoteTrx(); afterRemoteCapital();
+    renderResetPreview(); renderStorageInfo();
+    notify(`${trxIds.length} transaksi dan ${capIds.length} catatan lama dihapus. Saldo awal laci ${rupiah(laci)} sudah dicatat. Cadangan sebelum penghapusan sudah diunduh.`, { type: 'success', title: 'Pencatatan Baru Dimulai', duration: 12000 });
 }
