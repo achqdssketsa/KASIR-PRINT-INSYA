@@ -48,7 +48,7 @@ const CAT_STYLE = {
     'Layanan Pengetikan': { badge: 'bg-gold-500 text-navy-900', bar: 'bg-gold-500' },
     'Kertas & Amplop': { badge: 'bg-navy-900 text-white', bar: 'bg-navy-900' },
     'Alat Tulis & Perlengkapan': { badge: 'bg-gold-500 text-navy-900', bar: 'bg-gold-500' },
-    'Minuman & Snack': { badge: 'bg-navy-900 text-white', bar: 'bg-navy-900' }
+    'Minuman & Snack': { badge: 'bg-slate-200 text-slate-700', bar: 'bg-slate-300' }
 };
 
 const CAPITAL_SOURCES = ['Modal Toko', 'Modal Pribadi', 'Pinjaman Bank / Koperasi', 'Pinjaman Keluarga / Teman', 'Investor / Patungan', 'Hibah / Bantuan', 'Dari Laba Usaha', 'Lainnya'];
