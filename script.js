@@ -371,6 +371,13 @@ async function initApp() {
         });
     });
     window.addEventListener('afterprint', () => { document.getElementById('print-area').innerHTML = ''; });
+    // Alur cepat dengan keyboard: Enter di Nominal Bayar -> pilih tombol Proses; Enter lagi -> proses; Enter lagi -> Lewati struk
+    document.getElementById('cart-pay-amount').addEventListener('keydown', e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const b = document.getElementById('checkout-btn');
+        if (b) b.focus();
+    });
 
     const low = getLowStock();
     if (low.length) {
