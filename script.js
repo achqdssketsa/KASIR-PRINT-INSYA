@@ -384,6 +384,7 @@ async function initApp() {
     if (low.length) {
         notify(`${low.length} barang stok menipis/habis. Klik lonceng untuk melihat.`, { type: 'warn', title: 'Peringatan Stok', duration: 9000 });
     }
+    initKeyboard();
     checkBackupReminder();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(renderStorageInfo).catch(() => {});
 }
@@ -463,7 +464,7 @@ function renderPosCatalog() {
         const st = stockStatus(item);
         const s = CAT_STYLE[item.category];
         return `
-        <div onclick="addToCart('${esc(item.id)}')" class="relative overflow-hidden p-3 pt-4 bg-white border ${st === 'low' ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'} ${st === 'out' ? 'opacity-50' : ''} hover:border-navy-800 hover:shadow-md rounded-xl cursor-pointer transition shadow-sm flex flex-col justify-between">
+        <div tabindex="0" role="button" onclick="addToCart('${esc(item.id)}')" class="relative overflow-hidden p-3 pt-4 bg-white border ${st === 'low' ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'} ${st === 'out' ? 'opacity-50' : ''} hover:border-navy-800 hover:shadow-md rounded-xl cursor-pointer transition shadow-sm flex flex-col justify-between">
             <span class="absolute top-0 left-0 right-0 h-1.5 ${s ? s.bar : 'bg-slate-300'}"></span>
             <div>
                 <span class="text-[10px] text-slate-400 block">${esc(item.category)}</span>
@@ -534,7 +535,7 @@ function renderCart() {
         container.innerHTML = `<div class="h-full min-h-[120px] flex flex-col items-center justify-center text-slate-300 gap-2"><i class="fa-solid fa-cart-shopping text-4xl"></i><p class="text-sm font-semibold">Keranjang kosong</p></div>`;
     } else {
         container.innerHTML = cart.map(i => `
-        <div class="py-3 flex items-center gap-3 text-sm">
+        <div tabindex="0" data-cart-id="${esc(i.id)}" class="py-3 flex items-center gap-3 text-sm rounded-lg">
             <div class="min-w-0 flex-1">
                 <p class="font-bold text-slate-800 truncate">${esc(i.name)}</p>
                 <p class="text-xs text-slate-500">${rupiah(i.price)} / ${esc(i.unit)}</p>
@@ -822,6 +823,8 @@ function showQrisOverlay({ amount, file, customer }) {
         : 'QR ini statis: minta pelanggan mengetik nominal sesuai tagihan di atas.';
     document.getElementById('qb-actions').classList.toggle('hidden', !hasAmount);
     document.getElementById('qris-bill').classList.remove('hidden');
+    // fokus awal di "Kembali" (bukan "Pembayaran Diterima") agar Enter refleks tidak mengonfirmasi uang yang belum masuk
+    setTimeout(() => { const b = document.getElementById(hasAmount ? 'qb-back' : 'qb-close'); if (b) b.focus(); }, 450);
 }
 
 function noQrisAlert() {
@@ -1254,6 +1257,7 @@ function askDeleteTransaction(id) {
         <p class="font-extrabold text-navy-900">${rupiah(t.total)} (${esc(String(t.method).toUpperCase())})</p>`;
     document.getElementById('del-restore-stock').checked = true;
     document.getElementById('delete-trx-modal').classList.remove('hidden');
+    setTimeout(() => { const b = document.getElementById('del-cancel'); if (b) b.focus(); }, 60);   // fokus awal di Batal (aman)
 }
 function closeDeleteTrxModal() {
     pendingDeleteTrx = null;
@@ -1542,6 +1546,7 @@ function openCapitalModal() {
     document.getElementById('cap-date').value = dateKey(new Date());
     fillCapitalCategories();
     document.getElementById('capital-modal').classList.remove('hidden');
+    setTimeout(() => { const b = document.getElementById('cap-type'); if (b) b.focus(); }, 60);
 }
 function closeCapitalModal() { document.getElementById('capital-modal').classList.add('hidden'); }
 
@@ -3200,4 +3205,169 @@ function startFreshRecords() {
     afterRemoteTrx(); afterRemoteCapital();
     renderResetPreview(); renderStorageInfo();
     notify(`${trxIds.length} transaksi dan ${capIds.length} catatan lama dihapus. Saldo awal laci ${rupiah(laci)} sudah dicatat. Cadangan sebelum penghapusan sudah diunduh.`, { type: 'success', title: 'Pencatatan Baru Dimulai', duration: 12000 });
+}
+
+/* =========================================================
+   KEYBOARD: panah + Enter di seluruh aplikasi
+   ---------------------------------------------------------
+   - Panah  : pindah ke tombol / kolom terdekat sesuai arah (di dalam kolom isian, panah yang
+              dipakai untuk mengetik tetap berfungsi: kiri-kanan di kolom teks, atas-bawah di
+              kolom angka dan pilihan)
+   - Enter  : pilih tombol / lanjut ke kolom berikutnya,  Esc: keluar dari kolom isian
+   - F2 Print & Pengetikan · F3 cari barang · F4 nominal bayar · F8 atau Ctrl+Enter proses
+   - Alt+1..8 pindah menu · F1 atau ? bantuan
+   ========================================================= */
+const KB_TABS = ['kasir', 'laporan-harian', 'laporan-audit', 'riwayat', 'produk', 'modal', 'ekspor', 'pengaturan'];
+const KB_MODALS = ['product-modal', 'capital-modal', 'delete-trx-modal', 'restock-modal', 'receipt-modal', 'qris-bill'];
+const kbEl = id => document.getElementById(id);
+
+function initKeyboard() { document.addEventListener('keydown', kbOnKey); }
+
+function kbOpenModal() {
+    for (const id of KB_MODALS) { const m = kbEl(id); if (m && !m.classList.contains('hidden')) return m; }
+    return null;
+}
+function kbTab() {
+    const t = [...document.querySelectorAll('.tab-content')].find(x => !x.classList.contains('hidden'));
+    return t ? t.id.replace('tab-', '') : '';
+}
+function kbTyping(el) {
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+}
+function kbVisible(el) {
+    if (!el.getClientRects().length) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+}
+function kbFocusables(scope) {
+    return [...scope.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
+        .filter(el => !el.disabled && el.tabIndex >= 0 && el.type !== 'hidden' && !el.closest('#print-area') && !el.closest('#kb-help') && kbVisible(el));
+}
+function kbFocus(el) {
+    if (!el) return;
+    el.focus();
+    if (el.tagName === 'INPUT' && ['text', 'search', 'number', 'tel'].includes((el.type || 'text').toLowerCase())) { try { el.select(); } catch (e) { /* abaikan */ } }
+    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* abaikan */ }
+}
+// Apakah tombol panah ini dipakai kolom isian itu sendiri?
+function kbArrowIsNative(el, key) {
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'SELECT') return key === 'ArrowUp' || key === 'ArrowDown';
+    if (el.tagName === 'INPUT') {
+        const t = (el.type || 'text').toLowerCase();
+        if (['date', 'time', 'datetime-local', 'month', 'week', 'range'].includes(t)) return true;
+        if (t === 'number') return key === 'ArrowUp' || key === 'ArrowDown';
+        if (['checkbox', 'radio', 'button', 'submit', 'file', 'color'].includes(t)) return false;
+        return key === 'ArrowLeft' || key === 'ArrowRight';
+    }
+    return false;
+}
+
+// Pindah fokus ke elemen terdekat pada arah panah
+function kbMove(key) {
+    const scope = kbOpenModal() || document.body;
+    const list = kbFocusables(scope);
+    if (!list.length) return;
+    let cur = document.activeElement;
+    if (!cur || cur === document.body || !list.includes(cur)) {
+        const tab = scope === document.body ? document.querySelector('.tab-content:not(.hidden)') : scope;
+        kbFocus(list.find(x => tab && tab.contains(x)) || list[0]);
+        return;
+    }
+    const a = cur.getBoundingClientRect();
+    const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+    let best = null, bestScore = Infinity;
+    list.forEach(c => {
+        if (c === cur) return;
+        const b = c.getBoundingClientRect();
+        const bx = b.left + b.width / 2, by = b.top + b.height / 2;
+        const dx = bx - ax, dy = by - ay;
+        let primary, gap, off;
+        if (key === 'ArrowRight') { if (dx <= 4) return; primary = Math.max(0, b.left - a.right) + dx * 0.01; gap = Math.max(0, Math.max(a.top, b.top) - Math.min(a.bottom, b.bottom)); off = Math.abs(dy); }
+        else if (key === 'ArrowLeft') { if (dx >= -4) return; primary = Math.max(0, a.left - b.right) - dx * 0.01; gap = Math.max(0, Math.max(a.top, b.top) - Math.min(a.bottom, b.bottom)); off = Math.abs(dy); }
+        else if (key === 'ArrowDown') { if (dy <= 4) return; primary = Math.max(0, b.top - a.bottom) + dy * 0.01; gap = Math.max(0, Math.max(a.left, b.left) - Math.min(a.right, b.right)); off = Math.abs(dx); }
+        else { if (dy >= -4) return; primary = Math.max(0, a.top - b.bottom) - dy * 0.01; gap = Math.max(0, Math.max(a.left, b.left) - Math.min(a.right, b.right)); off = Math.abs(dx); }
+        const score = primary + gap * 4 + off * 0.25;
+        if (score < bestScore) { bestScore = score; best = c; }
+    });
+    if (best) kbFocus(best);
+}
+
+function kbHome() {   // kembali ke "mode navigasi" di layar kasir
+    kbFocus(document.querySelector('.mode-btn.mode-active') || kbEl('mode-btn-print'));
+}
+function kbToggleHelp(force) {
+    const h = kbEl('kb-help');
+    const show = force === undefined ? h.classList.contains('hidden') : force;
+    h.classList.toggle('hidden', !show);
+    if (show) { const b = kbEl('kb-help-close'); if (b) b.focus(); }
+}
+function kbRefocusCart(id, fallbackIdx) {
+    const rows = [...document.querySelectorAll('#cart-items-container [data-cart-id]')];
+    const row = rows.find(r => r.dataset.cartId === id) || rows[Math.min(fallbackIdx || 0, rows.length - 1)];
+    if (row) row.focus(); else kbFocus(kbEl('checkout-btn'));
+}
+
+function kbOnKey(e) {
+    if (e.defaultPrevented || e.isComposing) return;
+    const app = kbEl('app');
+    if (!app || app.classList.contains('hidden')) return;
+    const k = e.key, el = e.target;
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+
+    // bantuan
+    if (k === 'F1' || (k === '?' && !kbTyping(el) && plain)) { e.preventDefault(); kbToggleHelp(); return; }
+    if (!kbEl('kb-help').classList.contains('hidden')) { if (k === 'Escape') { e.preventDefault(); kbToggleHelp(false); } return; }
+
+    // kartu barang (div role=button): Enter / Spasi = klik
+    if ((k === 'Enter' || k === ' ') && el.getAttribute && el.getAttribute('role') === 'button' && el.tagName !== 'BUTTON') { e.preventDefault(); el.click(); return; }
+
+    // Enter di kolom isian = lanjut ke kolom berikutnya (alur kasir)
+    if (k === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey && !kbOpenModal()) {
+        const id = el.id;
+        if (id === 'print-service-select') { e.preventDefault(); kbFocus(kbEl('print-qty')); return; }
+        if (id === 'print-qty') { e.preventDefault(); addPrintToCart(); kbFocus(kbEl('print-service-select')); return; }
+        if (id === 'pos-search') { e.preventDefault(); const c = document.querySelector('#pos-catalog-grid [role="button"]'); if (c) kbFocus(c); return; }
+        if (id === 'cart-customer' || id === 'cart-discount') { e.preventDefault(); kbFocus(paymentMethod === 'cash' ? kbEl('cart-pay-amount') : kbEl('checkout-btn')); return; }
+        if (el.closest && el.closest('#cart-items-container') && el.tagName === 'INPUT') {
+            e.preventDefault();
+            const row = el.closest('[data-cart-id]'); const rid = row && row.dataset.cartId;
+            el.blur(); if (rid) kbRefocusCart(rid);
+            return;
+        }
+    }
+
+    // panah = pindah fokus
+    if (k.startsWith('Arrow') && plain && !e.shiftKey) {
+        if (kbTyping(el) && kbArrowIsNative(el, k)) return;
+        e.preventDefault();
+        kbMove(k);
+        return;
+    }
+
+    if (kbOpenModal()) return;          // kotak dialog punya aturan sendiri (Enter, Esc, P)
+
+    // pindah menu
+    if (e.altKey && !e.ctrlKey && /^Digit[1-8]$/.test(e.code)) { e.preventDefault(); switchTab(KB_TABS[Number(e.code.slice(5)) - 1]); return; }
+
+    // tombol cepat kasir
+    if (plain || (e.ctrlKey && k === 'Enter')) {
+        if (k === 'F2') { e.preventDefault(); switchTab('kasir'); switchPosMode('print'); kbFocus(kbEl('print-service-select')); return; }
+        if (k === 'F3') { e.preventDefault(); switchTab('kasir'); switchPosMode('beli'); kbFocus(kbEl('pos-search')); return; }
+        if (k === 'F4') { e.preventDefault(); switchTab('kasir'); kbFocus(paymentMethod === 'cash' ? kbEl('cart-pay-amount') : kbEl('checkout-btn')); return; }
+        if ((k === 'F8' || (e.ctrlKey && k === 'Enter')) && kbTab() === 'kasir') { e.preventDefault(); if (!e.repeat) onCheckoutClick(); return; }
+    }
+    if (kbTab() === 'kasir' && plain) {
+        if (k === 'Escape' && kbTyping(el)) { e.preventDefault(); kbHome(); return; }
+        // baris keranjang: + - Delete
+        const row = el.dataset && el.dataset.cartId ? el : null;
+        if (row) {
+            const id = row.dataset.cartId;
+            const idx = [...document.querySelectorAll('#cart-items-container [data-cart-id]')].indexOf(row);
+            if (k === '+' || k === '=') { e.preventDefault(); changeQty(id, 1); kbRefocusCart(id, idx); return; }
+            if (k === '-' || k === '_') { e.preventDefault(); changeQty(id, -1); kbRefocusCart(id, idx); return; }
+            if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); removeFromCart(id); kbRefocusCart('', idx); return; }
+            if (k === 'Enter') { e.preventDefault(); const q = row.querySelector('input'); if (q) kbFocus(q); return; }
+        }
+    }
 }

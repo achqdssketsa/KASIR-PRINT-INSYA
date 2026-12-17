@@ -171,6 +171,9 @@
                             <div id="pos-catalog-grid" class="grid grid-cols-2 xl:grid-cols-3 gap-3"></div>
                         </div>
                     </div>
+                    <div class="px-3 py-2 border-t border-slate-100 bg-slate-50 text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-1 shrink-0">
+                        <span><kbd class="kb">F2</kbd> Print</span><span><kbd class="kb">F3</kbd> Barang</span><span><kbd class="kb">F4</kbd> Bayar</span><span><kbd class="kb">F8</kbd> Proses</span><span><kbd class="kb">←↑↓→</kbd> pindah</span><span><kbd class="kb">?</kbd> bantuan</span>
+                    </div>
                 </div>
 
                 <!-- Kanan: KERANJANG (paling besar) -->
@@ -564,7 +567,7 @@
     <!-- OVERLAY TAGIHAN QRIS -->
     <div id="qris-bill" class="hidden fixed inset-0 z-[90] bg-navy-950/95 flex items-center justify-center p-4 overflow-y-auto">
         <div class="relative bg-white rounded-3xl w-full max-w-4xl p-6 lg:p-8 shadow-2xl grid md:grid-cols-2 gap-6 items-center border-4 border-gold-500">
-            <button onclick="closeQrisBill()" class="absolute top-3 right-3 w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600"><i class="fa-solid fa-xmark"></i></button>
+            <button id="qb-close" onclick="closeQrisBill()" class="absolute top-3 right-3 w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600"><i class="fa-solid fa-xmark"></i></button>
             <div class="bg-white border-4 border-navy-900 rounded-2xl p-3 mx-auto w-full max-w-[min(70vh,26rem)]">
                 <img id="qb-img" src="" alt="QRIS" class="w-full aspect-square object-contain">
             </div>
@@ -575,8 +578,8 @@
                 <p id="qb-cust" class="text-sm font-semibold text-slate-600"></p>
                 <p id="qb-note" class="text-xs text-slate-500"></p>
                 <div id="qb-actions" class="pt-2 space-y-2">
-                    <button onclick="confirmQrisPaid()" class="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-2xl shadow-lg"><i class="fa-solid fa-circle-check"></i> Pembayaran Diterima</button>
-                    <button onclick="closeQrisBill()" class="w-full py-2.5 border border-slate-300 text-slate-600 font-bold rounded-2xl hover:bg-slate-50 text-sm">Kembali</button>
+                    <button id="qb-confirm" onclick="confirmQrisPaid()" class="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-2xl shadow-lg"><i class="fa-solid fa-circle-check"></i> Pembayaran Diterima</button>
+                    <button id="qb-back" onclick="closeQrisBill()" class="w-full py-2.5 border border-slate-300 text-slate-600 font-bold rounded-2xl hover:bg-slate-50 text-sm">Kembali</button>
                 </div>
             </div>
         </div>
@@ -698,7 +701,7 @@
             <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer"><input type="checkbox" id="del-restore-stock" checked class="mt-0.5"> <span><b>Kembalikan stok barang</b> ke katalog (centang bila transaksi dibatalkan).</span></label>
             <p class="text-[11px] text-rose-600 font-semibold">Transaksi yang dihapus tidak bisa dikembalikan dan hilang dari laporan.</p>
             <div class="flex justify-end gap-2">
-                <button onclick="closeDeleteTrxModal()" class="px-4 py-2 border rounded-xl text-xs">Batal</button>
+                <button id="del-cancel" onclick="closeDeleteTrxModal()" class="px-4 py-2 border rounded-xl text-xs">Batal</button>
                 <button onclick="confirmDeleteTransaction()" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold">Ya, Hapus</button>
             </div>
         </div>
@@ -713,6 +716,33 @@
             <div class="grid grid-cols-2 gap-3 pt-1">
                 <button id="receipt-skip" onclick="skipReceipt()" class="py-3 rounded-2xl bg-navy-900 text-white font-extrabold text-sm focus:outline-none focus:ring-4 focus:ring-gold-500">Lewati <span class="block text-[10px] font-semibold opacity-70">tekan Enter</span></button>
                 <button onclick="printPendingReceipt()" class="py-3 rounded-2xl border-2 border-navy-900 text-navy-900 font-extrabold text-sm hover:bg-slate-50"><i class="fa-solid fa-print"></i> Cetak Struk <span class="block text-[10px] font-semibold opacity-70">tekan P</span></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- BANTUAN KEYBOARD -->
+    <div id="kb-help" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border-4 border-gold-500">
+            <div class="flex items-center justify-between"><h3 class="wordmark text-3xl text-navy-900"><i class="fa-regular fa-keyboard"></i> Pintasan Keyboard</h3><button id="kb-help-close" onclick="kbToggleHelp(false)" class="px-3 py-1.5 rounded-lg bg-navy-900 text-white text-xs font-bold">Tutup (Esc)</button></div>
+            <div class="grid sm:grid-cols-2 gap-4 text-xs text-slate-700">
+                <div class="space-y-1.5"><p class="font-extrabold text-navy-900 text-sm">Di mana saja</p>
+                    <p><kbd class="kb">←</kbd><kbd class="kb">↑</kbd><kbd class="kb">↓</kbd><kbd class="kb">→</kbd> pindah ke tombol / kolom terdekat</p>
+                    <p><kbd class="kb">Enter</kbd> pilih tombol atau lanjut ke kolom berikutnya</p>
+                    <p><kbd class="kb">Esc</kbd> keluar dari kolom isian / tutup kotak</p>
+                    <p><kbd class="kb">Alt</kbd>+<kbd class="kb">1</kbd>…<kbd class="kb">8</kbd> pindah menu (1 Kasir … 8 Pengaturan)</p>
+                    <p><kbd class="kb">F1</kbd> atau <kbd class="kb">?</kbd> bantuan ini</p></div>
+                <div class="space-y-1.5"><p class="font-extrabold text-navy-900 text-sm">Kasir</p>
+                    <p><kbd class="kb">F2</kbd> Print &amp; Pengetikan (pilih layanan)</p>
+                    <p><kbd class="kb">F3</kbd> cari barang / ATK</p>
+                    <p><kbd class="kb">F4</kbd> kolom Nominal Bayar</p>
+                    <p><kbd class="kb">F8</kbd> atau <kbd class="kb">Ctrl</kbd>+<kbd class="kb">Enter</kbd> proses transaksi</p></div>
+                <div class="space-y-1.5"><p class="font-extrabold text-navy-900 text-sm">Alur cepat Print</p>
+                    <p>Pilih layanan (<kbd class="kb">↑</kbd><kbd class="kb">↓</kbd>) → <kbd class="kb">Enter</kbd> → ketik jumlah → <kbd class="kb">Enter</kbd> (masuk keranjang, kembali ke layanan)</p>
+                    <p>Selesai: <kbd class="kb">F4</kbd> → ketik bayar → <kbd class="kb">Enter</kbd> → <kbd class="kb">Enter</kbd> (proses) → <kbd class="kb">Enter</kbd> (lewati struk) atau <kbd class="kb">P</kbd> (cetak)</p></div>
+                <div class="space-y-1.5"><p class="font-extrabold text-navy-900 text-sm">Barang / ATK &amp; keranjang</p>
+                    <p><kbd class="kb">F3</kbd> ketik nama → <kbd class="kb">Enter</kbd> → panah pilih barang → <kbd class="kb">Enter</kbd> tambah (ulangi untuk jumlah)</p>
+                    <p>Di baris keranjang: <kbd class="kb">+</kbd> <kbd class="kb">−</kbd> ubah jumlah, <kbd class="kb">Delete</kbd> hapus, <kbd class="kb">Enter</kbd> ketik jumlah</p>
+                    <p>QRIS: layar tagihan fokus di "Kembali". Tekan <kbd class="kb">↑</kbd> lalu <kbd class="kb">Enter</kbd> hanya bila uang sudah masuk (Pembayaran Diterima)</p></div>
             </div>
         </div>
     </div>
